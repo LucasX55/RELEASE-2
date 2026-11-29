@@ -27,7 +27,7 @@ def crear_tabla():
 
 
 #Convierte la credencial en SHA-256
-def has_credencial(credencial):
+def hash_credencial(credencial):
     return hashlib.sha256(credencial.encode()).hexdigest()   
 
 
@@ -36,7 +36,7 @@ def alta(id_ws, ubicacion, credencial):
     try:
         with _conexion() as c:
             c.execute("INSERT INTO registro_ws(id, ubicacion, cred_hash) VALUES(?,?,?)",
-                        (id_ws, ubicacion, has_credencial(credencial)))
+                        (id_ws, ubicacion, hash_credencial(credencial)))
         return True
     
     except sqlite3.IntegrityError:      #La excepcion salta si la clave primaria ya existe, por lo que tendria el mismo id una estacion ya registrada
@@ -48,14 +48,14 @@ def verificar(id_ws, credencial):
     with _conexion() as c:
         fila = c.execute("SELECT ubicacion, cred_hash FROM registro_ws WHERE id = ?", (id_ws,)).fetchone()
 
-        if fila and credencial and hmac.compare_digest(fila[1], has_credencial(credencial)): #compare_digest compara en tiempo constante
-            return fila[0] #Devuelve la ubicacion de la estacion
-        
-        return None #Devuelve None si no se encuentra la estacion o las credenciales no coinciden
+    if fila and credencial and hmac.compare_digest(fila[1], hash_credencial(credencial)): #compare_digest compara en tiempo constante
+        return fila[0] #Devuelve la ubicacion de la estacion
+    
+    return None #Devuelve None si no se encuentra la estacion o las credenciales no coinciden
 
 
 #Devuelve los datos públicos de una estacion
-def get_estacion(id_ws):
+def obtener(id_ws):
     with _conexion() as c:
         fila = c.execute("SELECT id, ubicacion, alta FROM registro_ws WHERE id = ?", (id_ws,)).fetchone()
         return {"id": fila[0], "ubicacion": fila[1], "alta": fila[2]} if fila else None
@@ -64,10 +64,10 @@ def get_estacion(id_ws):
 #Cambia la ubi de la estacion 
 def cambiar_ubicacion(id_ws, nueva_ubicacion):
     with _conexion() as c:
-        c.execute("UPDATE registro_ws SET ubicacion = ? WHERE id = ?", (nueva_ubicacion, id_ws))   #Simplimente hacemos una update para cambiar la ubi por una nueva
+        c.execute("UPDATE registro_ws SET ubicacion = ? WHERE id = ?", (nueva_ubicacion, id_ws))   #Simplemente hacemos una update para cambiar la ubi por una nueva
 
 
 #Da de baja a una estacion
 def baja(id_ws):
     with _conexion() as c:
-        c.execute("DELETE FROM registro_ws WHERE id = ?", (id_ws,))
+        c.execute("DELETE FROM registro_ws WHERE id = ?", (id_ws,))       #Es un delete para borrar su fila, y a partir de ahi la central ya no la reconocera y no podra autenticarse
