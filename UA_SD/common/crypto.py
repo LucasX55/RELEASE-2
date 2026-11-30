@@ -1,17 +1,14 @@
-"""Cifrado simétrico de WaterManagement R2 (AES-256-GCM).
+"""Cifrado simétrico de WaterManagement R2 (Fernet, de la librería cryptography).
 
-Por qué AES-GCM: es cifrado AUTENTICADO. Además de ocultar el mensaje, detecta si
-alguien lo modifica por el camino (el MITM no puede alterar un byte sin que falle
-el descifrado). Un AES-CBC "a pelo" solo cifra y no detecta manipulación.
-Cada mensaje usa un nonce aleatorio de 12 bytes (nunca se repite con la misma clave).
-El id de la estación va como dato asociado (AAD): un mensaje de ST1 no vale para ST2.
+Por qué Fernet: por dentro es AES (cifrado simétrico) + HMAC-SHA256 (un código de
+autenticación de mensajes, MAC). El AES oculta el mensaje y el HMAC detecta si alguien
+lo ha cambiado por el camino: un MITM no puede tocar un byte sin que falle el descifrado.
+La librería genera sola el vector aleatorio de cada mensaje y lo devuelve todo en base64.
+Cada estación tiene SU clave: un mensaje cifrado para ST1 no se puede abrir con la de ST2.
 """
-import base64
 import json
-import os
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.fernet import Fernet, InvalidToken
 
 
 class ErrorCifrado(Exception):
@@ -19,31 +16,28 @@ class ErrorCifrado(Exception):
 
 
 def nueva_clave():
-    """Clave de 256 bits en base64 (se guarda y viaja como texto)."""
-    return base64.b64encode(AESGCM.generate_key(bit_length=256)).decode()
+    """Clave nueva en base64 (texto): se guarda en la BD y viaja en el mensaje OK#<clave>."""
+    return Fernet.generate_key().decode()
 
 
-def cifrar(clave_b64, texto, aad=""):
-    """texto (str) -> base64(nonce + cifrado + etiqueta)."""
-    nonce = os.urandom(12)
-    cifrado = AESGCM(base64.b64decode(clave_b64)).encrypt(nonce, texto.encode(), aad.encode())
-    return base64.b64encode(nonce + cifrado).decode()
+def cifrar(clave, texto):
+    """texto (str) -> texto cifrado (str en base64)."""
+    return Fernet(clave).encrypt(texto.encode()).decode()
 
 
-def descifrar(clave_b64, blob, aad=""):
-    """base64(...) -> texto (str). Lanza ErrorCifrado si algo no cuadra."""
+def descifrar(clave, cifrado):
+    """texto cifrado -> texto. Lanza ErrorCifrado si la clave no es la buena o el mensaje se ha tocado."""
     try:
-        crudo = base64.b64decode(blob)
-        return AESGCM(base64.b64decode(clave_b64)).decrypt(crudo[:12], crudo[12:], aad.encode()).decode()
-    except (InvalidTag, ValueError, TypeError) as e:
+        return Fernet(clave).decrypt(cifrado.encode()).decode()
+    except (InvalidToken, ValueError, TypeError, AttributeError) as e:
         raise ErrorCifrado(f"mensaje no válido: {type(e).__name__}")
 
 
 # ---------- Atajos para Kafka: el mensaje es un dict -> "sobre" ----------
-# El sobre lleva el id EN CLARO (Central necesita saber qué clave usar) y los datos cifrados.
-def sellar(id_ws, clave_b64, datos):
-    return {"id_ws": id_ws, "datos": cifrar(clave_b64, json.dumps(datos), aad=id_ws)}
+# El sobre lleva el id EN CLARO (la Central necesita saber con qué clave abrirlo) y los datos cifrados.
+def sellar(id_ws, clave, datos):
+    return {"id_ws": id_ws, "datos": cifrar(clave, json.dumps(datos))}
 
 
-def abrir(clave_b64, sobre):
-    return json.loads(descifrar(clave_b64, sobre["datos"], aad=sobre["id_ws"]))
+def abrir(clave, sobre):
+    return json.loads(descifrar(clave, sobre["datos"]))
