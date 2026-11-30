@@ -5,3 +5,4 @@ estado_*.json
 .git/
 .DS_Store
 pruebas/
+certs/clave.pem
