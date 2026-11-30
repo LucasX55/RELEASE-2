@@ -58,10 +58,13 @@ def registrar(st_id, ubicacion):
             estaciones[st_id] = Station(st_id, ubicacion) #la creamos en memoria
             db.add_station(st_id, ubicacion) #y la guardamos en la BD
             log(f"Nueva estación registrada: {st_id} en {ubicacion}")
-        else: #ya existia: solo cambiamos su ubicacion
+        elif est.ubicacion != ubicacion: #ya existia con otra ubicacion: no es un error, solo la cambiamos
+            antes = est.ubicacion
             est.ubicacion = ubicacion
             db.set_location(st_id, ubicacion)
-            log(f"Estación {st_id} ya registrada, ubicación: {ubicacion}")
+            log(f"{st_id} ya existía: ubicación cambiada de '{antes}' a '{ubicacion}'")
+        else: #ya existia y en el mismo sitio: no cambia nada
+            log(f"{st_id} ya existía en '{ubicacion}': se reutiliza")
     return "OK" #respuesta para el monitor
 
 #########################################################################
@@ -100,6 +103,32 @@ def autenticar(st_id):
         return "OK"
 
 
+#########################################################################
+# Solo si esta desconectada: una que esta conectada volveria a aparecer enseguida
+#########################################################################
+def borrar_estacion(st_id):
+    with candado:
+        est = estaciones.get(st_id)
+        if est is None:
+            log(f"No existe la estación {st_id}")
+            return
+        if est.conectada:
+            log(f"No se borra {st_id}: está conectada (primero para su monitor)")
+            return
+        del estaciones[st_id]
+    db.delete_station(st_id)
+    log(f"Estación {st_id} borrada de la Central")
+
+
+#########################################################################
+# Fase 0: todo lo que enseña el panel web (estaciones, operarios, historico y mensajes)
+#########################################################################
+def datos_panel():
+    lista = foto()
+    regando = {s["operario"]: s["id"] for s in lista if s["operario"]}
+    operarios = [{"id": f["id"], "nombre": f["name"], "regando": regando.get(f["id"], "")} for f in db.get_operators()]
+    historico = [dict(f) for f in db.last_irrigations(30)]
+    return {"estaciones": lista, "operarios": operarios, "historico": historico, "mensajes": list(mensajes)}
 
 
 
@@ -155,7 +184,13 @@ def atender_monitor(conn,addr):
             if partes[0] != "PING": #los PING no se escriben para no llenar el log
                 log(f"Recibido: {mensaje}")
             if partes[0] == "REGISTRAR" and len(partes) >= 3: #REGISTRAR#id#ubicacion
-                respuesta = registrar(partes[1], partes[2])
+                with candado:
+                    ocupada = partes[1] in estaciones and estaciones[partes[1]].conectada and st_id != partes[1]
+                if ocupada: #Fase 0: otro monitor con el mismo id no puede cambiar la ubicacion de la que ya esta conectada
+                    log(f"{partes[1]} ya existe y está conectada: no se cambia su ubicación desde {addr[0]}")
+                    respuesta = "KO#ya hay otra estacion conectada con ese id"
+                else:
+                    respuesta = registrar(partes[1], partes[2])
             elif partes[0] == "AUTENTICAR" and len(partes) >= 2: #AUTENTICAR#id
                 if st_id is not None: #este monitor ya se habia autenticado
                     respuesta = "KO#ya autentificado"
@@ -196,7 +231,13 @@ def procesar_peticion(p):
         parar(st_id, op_id)
         return
     duracion = int(p.get("duracion_s", 0)) #segundos de riego; 0 es sin limite
-    texto_duracion = f"{duracion} s" if duracion > 0 else "sin límite"
+    caudal = float(p.get("caudal") or 0) #Fase 0: L/min que pide el operario; 0 = el de la estacion
+    litros = float(p.get("litros") or 0) #Fase 0: litros que quiere regar; 0 = sin limite de litros
+    texto_duracion = f"{duracion} s" if duracion > 0 else "sin límite de tiempo"
+    if caudal:
+        texto_duracion += f", {caudal} L/min"
+    if litros:
+        texto_duracion += f", hasta {litros} L"
     log(f"Petición de {op_id}: regar {st_id} ({texto_duracion})")
     notificar(op_id, st_id, {"estado": "RECIBIDA"}) #le decimos que la hemos recibido
     motivo = None #si al final tiene algo, la peticion se deniega
@@ -530,7 +571,7 @@ def main ():
     threading.Thread(target=escuchar_eventos, daemon=True).start()
     threading.Thread(target=bucle_estado, daemon=True).start()
     log(f"Panel web en http://localhost:{puerto_web}")
-    threading.Thread(target=panel_web.arrancar, args=(puerto_web, foto, ejecutar_orden, mensajes), daemon=True).start() #al panel le pasamos las funciones (sin parentesis) y la lista de mensajes
+    threading.Thread(target=panel_web.arrancar, args=(puerto_web, datos_panel, ejecutar_orden), daemon=True).start() #al panel le pasamos las funciones (sin parentesis)
     threading.Thread(target=leer_consola, daemon=True).start()
     
     servidor = socket.socket(socket.AF_INET, socket.SOCK_STREAM) #socket TCP para los monitores
