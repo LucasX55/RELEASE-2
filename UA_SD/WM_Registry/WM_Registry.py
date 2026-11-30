@@ -11,7 +11,7 @@ import sys
 
 from flask import Flask, request, jsonify
 
-sys.path.insert(0, os.path.join(os.path.abspath(__file__), "..")) #Para que pueda importar los modulos de common aunque no estemos en ese directorio
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")) #Para que pueda importar los modulos de common aunque no estemos en ese directorio
 from common import registro
 from common.audit import auditar
 
@@ -22,7 +22,7 @@ ID_VALIDO=re.compile(r"^[A-Za-z0-9_-]{1,16}$")
 
 #IP desde la que llega la peticion
 def ip_cliente():
-    return request.remote.addr or "-"
+    return request.remote_addr or "-"
 
 #Respuesta de error en JSON con el codigo HTTP
 def error(codigo,mensaje):
