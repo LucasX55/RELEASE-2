@@ -571,7 +571,7 @@ def main ():
     threading.Thread(target=escuchar_eventos, daemon=True).start()
     threading.Thread(target=bucle_estado, daemon=True).start()
     log(f"Panel web en http://localhost:{puerto_web}")
-    threading.Thread(target=panel_web.arrancar, args=(puerto_web, foto, ejecutar_orden, mensajes), daemon=True).start() #al panel le pasamos las funciones (sin parentesis) y la lista de mensajes
+    threading.Thread(target=panel_web.arrancar, args=(puerto_web, datos_panel, ejecutar_orden), daemon=True).start() #al panel le pasamos las funciones (sin parentesis)
     threading.Thread(target=leer_consola, daemon=True).start()
     
     servidor = socket.socket(socket.AF_INET, socket.SOCK_STREAM) #socket TCP para los monitores
