@@ -103,6 +103,32 @@ def autenticar(st_id):
         return "OK"
 
 
+#########################################################################
+# Solo si esta desconectada: una que esta conectada volveria a aparecer enseguida
+#########################################################################
+def borrar_estacion(st_id):
+    with candado:
+        est = estaciones.get(st_id)
+        if est is None:
+            log(f"No existe la estación {st_id}")
+            return
+        if est.conectada:
+            log(f"No se borra {st_id}: está conectada (primero para su monitor)")
+            return
+        del estaciones[st_id]
+    db.delete_station(st_id)
+    log(f"Estación {st_id} borrada de la Central")
+
+
+#########################################################################
+# Fase 0: todo lo que enseña el panel web (estaciones, operarios, historico y mensajes)
+#########################################################################
+def datos_panel():
+    lista = foto()
+    regando = {s["operario"]: s["id"] for s in lista if s["operario"]}
+    operarios = [{"id": f["id"], "nombre": f["name"], "regando": regando.get(f["id"], "")} for f in db.get_operators()]
+    historico = [dict(f) for f in db.last_irrigations(30)]
+    return {"estaciones": lista, "operarios": operarios, "historico": historico, "mensajes": list(mensajes)}
 
 
 
