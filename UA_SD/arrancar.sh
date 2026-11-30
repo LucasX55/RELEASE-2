@@ -51,7 +51,3 @@ fi
 ./WM_WS/lanzar_estaciones.sh $ESTACIONES $IP 5050 $IP:9092 $PRIMERA
 ./WM_FO/lanzar_operarios.sh $OPERARIOS $IP:9092 "" $PRIMERA
 
-#### 6. Reiniciar los FO una vez para que lean bien sus respuestas (topics recien creados)
-sleep 10
-for i in $(seq $PRIMERA $ULTIMO_OP); do docker restart fo-op$i > /dev/null; done
-echo "Listo. Panel: http://$IP:8080   Operario: docker attach fo-op$PRIMERA"
