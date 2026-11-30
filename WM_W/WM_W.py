@@ -3,6 +3,7 @@
 import os
 import sys
 import threading
+import time
 
 import requests
 
@@ -22,7 +23,7 @@ LLUVIA = {
 
 ciudades = {}  # id de la estacion -> te envia la ciudad
 alerta = {}  # id de estacion -> envia True si hay alerta confirmada
-cache = {}  # cache
+cache = {}  # ciudad -> ultima lectura{temp_c, condicion}
 lock = threading.Lock()  # El menu y el ciclo usan las ciudades a la vez
 turno = 0  # Rotar las ciudades si hay mas del maximo de llamadas
 
@@ -50,7 +51,7 @@ def consultar(ciudad):
         # la libreria construye la URL y escapa espacios y tildes
         r = requests.get(OWM_URL, params={"q": ciudad, "appid": OWM_KEY}, timeout=3)
         if r.status_code != 200:
-            # 401 = clave no válida o no activa, 404 = ciudad no encontradam 429 = demasiadas llamadas
+            # 401 = clave no válida o no activa, 404 = ciudad no encontrada 429 = demasiadas llamadas
             print(f"[WM_W] OpenWeather {r.status_code} para '{ciudad}': {r.text[:80]}")
             return None
         j = r.json()
@@ -64,7 +65,7 @@ def consultar(ciudad):
         return None
 
 
-# Llamada REST a la API_Central, si sale bien devuelve true y en caso contrario Flase
+# Llamada REST a la API_Central, si sale bien devuelve true y en caso contrario False
 def api(metodo, ruta, cuerpo=None):
     try:
         r = requests.request(
@@ -107,7 +108,7 @@ def ciclo():
 
         for i in range(n):
             c = distintas[(turno + i) % len(distintas)]
-            lec = consultar
+            lec = consultar(c)
 
             if lec:
                 cache[c] = lec
@@ -133,7 +134,7 @@ def ciclo():
         if adversa and not alerta.get(st):
             if api(
                 "PUT",
-                f"/api/v1/alerta/{st}",
+                f"/api/v1/alertas/{st}",
                 {"motivo": motivo, "ciudad": ciudad, "temp_c": lec["temp_c"]},
             ):
                 alerta[st] = (
@@ -162,7 +163,7 @@ def bucle(fichero):
                 and os.path.getmtime(fichero) != ultima_mod
             ):
                 ultima_mod = os.path.getmtime(fichero)
-                cargar_fichero(fichero)
+                carga_fichero(fichero)
                 print(f"[WM_W] Ciudades recargadas: {ciudades}")
             ciclo()
 
@@ -209,12 +210,12 @@ def menu():
 
 # Main
 if __name__ == "__main__":
-    if len(sys.argv) != (2, 3):
+    if len(sys.argv) not in (2, 3):
         print("Uso: python WM_W.py <url_api_central> [ciudades.txt]")
         sys.exit(1)
 
     if not OWM_KEY:
-        print("Falta la variable de la API ket de OpenWeather -> WM_OWM_KEY")
+        print("Falta la variable de la API key de OpenWeather -> WM_OWM_KEY")
         sys.exit(1)
 
     API = sys.argv[1].rstrip("/")  # URL de la API_Central
