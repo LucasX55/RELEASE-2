@@ -91,9 +91,11 @@ def crear_consumidor(servidor, grupo, topics, solo_nuevos=True):
     })
     asignado = [] #se llena cuando kafka nos asigna los topics
     consumidor.subscribe(topics, on_assign=lambda c, particiones: asignado.append(True)) #on_assign avisa cuando kafka nos ha dado los topics
-    if solo_nuevos:
-        while not asignado: #esperamos a eso, para no perder los primeros mensajes
-            consumidor.poll(0.5)
+    # R2/Fase 0: esperamos SIEMPRE a que kafka nos asigne los topics, tambien con grupo fijo.
+    # En la R1 solo se esperaba con grupo nuevo: el FO (grupo fijo) podia pedir un riego antes de
+    # estar suscrito y se perdia la respuesta; por eso habia que hacer "docker restart fo-opN"
+    while not asignado:
+        consumidor.poll(0.5)
     return consumidor
 
 

@@ -115,3 +115,16 @@ class Database:
 
     def set_status(self, st_id, status):
         self._ejecutar("UPDATE stations SET status = ? WHERE id = ?", (status, st_id)) #ultimo estado de la estacion, lo guarda la central cuando cambia
+
+
+    def get_operators(self):
+        return self._consultar("SELECT id, name FROM operators ORDER BY length(id), id") #OP1, OP2... OP10
+
+    def delete_operator(self, op_id):
+        self._ejecutar("DELETE FROM operators WHERE id = ?", (op_id,))
+
+    def delete_station(self, st_id):
+        self._ejecutar("DELETE FROM stations WHERE id = ?", (st_id,)) #el historico de riegos se queda
+
+    def last_irrigations(self, n=30):
+        return self._consultar("SELECT * FROM irrigations ORDER BY id DESC LIMIT ?", (n,))
