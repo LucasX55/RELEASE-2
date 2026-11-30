@@ -1,5 +1,6 @@
 # Uso de la oficina meteorologica: python WM_W.py <url_api_central> [ciudades.txt]
 
+from concurrent.futures import thread
 import os
 import sys
 import threading
@@ -71,3 +72,49 @@ def api(metodo,ruta,cuerpo=None):
 #Vuelta completa, se consulta OpenWeather y para cada estacion manda la lectura y avisa si ha cambiado el estado
 
     
+
+#Menu por teclado 
+def menu():
+    print("Ordenes: ciudad <ST> <ciudad> | quitar <ST> | listar | salir")
+
+    while True:
+        try:
+            p=input("WM_W> ").split(maxsplit=2) #Parte como mucho en tres, asi tenemos en cuenta casos con ciudades con mas de una palabra
+
+        except EOFError:
+            return
+
+        if not p:
+            continue
+        o=p[0].lower()
+
+        if o=="ciudad" and len(p)==3:
+            with lock:
+                ciudades[p[1]]= p[2]
+            print(f"{p[1]} -> {p[2]}")
+
+        elif o=="quitar" and len(p)==2:
+            with lock:
+                ciudades.pop(p[1], None)
+
+        elif o=="listar":
+            print(ciudades,alerta)
+
+        elif o =="salir":
+            return 
+
+
+#Main
+if __name__ == "__main__":
+    if len(sys.argv) != (2,3):
+        print("Uso: python WM_W.py <url_api_central> [ciudades.txt]")
+        sys.exit(1)
+
+    if not OWM_KEY:
+        print("Falta la variable de la API ket de OpenWeather -> WM_OWM_KEY")
+        sys.exit(1)
+
+    API= sys.argv[1].rstrip("/") #URL de la API_Central
+
+    threading.Thread(target=bucle, args=(sys.argv[2] if len(sys.argv) == 3 else None,), daemon=True).start()
+    menu()
