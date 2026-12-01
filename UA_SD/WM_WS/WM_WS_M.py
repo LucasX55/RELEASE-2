@@ -266,9 +266,6 @@ if len(sys.argv) == 6:
         with open(fichero_cred(), "r") as f:
             credencial = json.load(f).get("credencial")
 
-    print(alta())
-    sys.exit()
-
     # Se bloquea hasta conectar con la central
     conectar_central()
 
