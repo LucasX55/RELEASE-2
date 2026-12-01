@@ -5,3 +5,6 @@ estado_*.json
 .DS_Store
 certs/clave.pem
 .vscode/
+**/certs/clave.pem
+**/cred_*.json
+**/auditoria.log
