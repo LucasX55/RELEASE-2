@@ -88,12 +88,49 @@ def alta():
         return "Alta correcta: se ha guardado la credencial. Pulsa 'autenticar'"
 
     if r.status_code == 409 and credencial:
-        return "Ya se habia dado de alta la estacion"
+        return "Ya se habia dado de alta la estacion " + cambiar_ubicacion(UBICACION)
 
     if r.status_code == 409:
         return f"{WATERSTATION_ID} ya existe pero no tenemos su credencial: usa otro id"
 
     return f"Alta rechazada: {r.status_code} {r.json().get('error', r.text)}"
+
+
+# Cambiar la ubicacion de la estacion en el Registry
+def cambiar_ubicacion(nueva):
+    global UBICACION
+
+    try:
+        r = registry("PUT", f"/{WATERSTATION_ID}", {"ubicacion": nueva})
+
+    except requests.exceptions.RequestException as e:
+        return f"No se pudo contactar con el Registry: {e}"
+
+    if r.status_code == 200:
+        UBICACION = nueva
+        return f"Ubicacion cambiada a {nueva}"
+
+    return f"Cambio de ubi rechazado: {r.status_code} {r.json().get('error', r.text)}"
+
+
+# Dar de baja la estacion en el Registry (Tambien borra la credencial guardada)
+def baja():
+    global credencial, clave
+
+    try:
+        r = registry("DELETE", f"/{WATERSTATION_ID}")
+
+    except requests.exceptions.RequestException as e:
+        return f"No se ha podido contactar con el Registry: {e}"
+
+    if r.status_code in (200, 204):
+        credencial = None
+        clave = None
+        if os.path.exists(fichero_cred()):
+            os.remove(fichero_cred())
+        return "Baja correcta: se ha borrado la credencial"
+
+    return f"Baja rechazada: {r.status_code} {r.json().get('error', r.text)}"
 
 
 # AAbre la conexion con la central, se registra y autentica.
@@ -234,6 +271,43 @@ def latido(id_ws):
         enviar_central(f"PING#{id_ws}")
 
 
+# Menu
+def menu():
+    print("Ordenes: alta | ubicacion <nueva> | baja | estado | salir")
+
+    while True:
+        try:
+            p = input(f"{WATERSTATION_ID}>").split(maxsplit=1)
+
+        except EOFError:
+            return
+
+        if not p:
+            continue
+
+        o = p[0].lower()
+
+        if o == "alta":
+            print(alta())
+
+        elif o == "ubicacion" and len(p) == 2:
+            print(cambiar_ubicacion(p[1]))
+
+        elif o == "baja":
+            print(baja())
+
+        elif o == "estado":
+            print(
+                f"Registrada:{'si' if credencial else 'no'} | "
+                f"autenticada:{'si' if clave else 'no'} | ubicacion: {UBICACION}"
+            )
+
+        elif o == "salir":
+            os._exit(
+                0
+            )  # Cerramos el monitor por completo, da iguaL que haya hilos abiertos
+
+
 # Servidor que espera a los engines, cada conexion nueva se atiende en su propio hilo.
 # daemon= True, si se cierra el monitor, estos hilos no lo mantienen vivo
 def start(server_socket, id, addr_escuchar):
@@ -265,6 +339,8 @@ if len(sys.argv) == 6:
     if os.path.exists(fichero_cred()):
         with open(fichero_cred(), "r") as f:
             credencial = json.load(f).get("credencial")
+
+    threading.Thread(target=menu, daemon=True).start()  # Hilo del menu de usuario
 
     # Se bloquea hasta conectar con la central
     conectar_central()
