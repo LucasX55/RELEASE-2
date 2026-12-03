@@ -25,10 +25,10 @@ PUERTO_KAFKA=${KAFKA##*:}       #lo que hay despues de los ":"
 
 #Una vuelta por operario
 for i in $(seq $PRIMERO $((PRIMERO + CUANTOS - 1))); do
-
-    # -dit: segundo plano (-d) pero con terminal (-it), para poder escribir
-    # pedir/parar/ver con "docker attach fo-opN" (se sale sin pararlo con Ctrl+P, Ctrl+Q).
-    # El ID del operario (OPN) tiene que estar dado de alta en la Central
+    if docker ps -a --format '{{.Names}}' | grep -qx "fo-op$i"; then
+        echo "OP$i ya existe, se salta (usa 'docker rm -f fo-op$i' para recrearlo)"
+        continue
+    fi
     docker run -dit --name fo-op$i wm python WM_FO/WM_FO.py $IP_KAFKA $PUERTO_KAFKA OP$i $FICHERO
     echo "Lanzado OP$i"
 done
