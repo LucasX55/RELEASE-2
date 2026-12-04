@@ -15,6 +15,7 @@
 
 # Librerias
 
+import socket
 import os
 import sys
 import threading
@@ -129,6 +130,27 @@ def escuchar_estados():
             print("Imposible conectar con WM_Central")
 
 
+# La audotoria pide la IP del operario, como por Kafka la Central no la ve, asi que la manda el propio FO
+def ip_local():
+    if os.environ.get("WM_IP"):
+        return os.environ["WM_IP"]
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+
+    except OSError:
+        return "127.0.0.1"  # Sin red, pongo la local en vez de que falle
+
+    finally:
+        s.close()
+
+
+IP_LOCAL = ip_local()
+
+
 # Manda una peticion de riego a la central. Si hay segundos =0 significa que no habra limite
 # Devuelve false si no se pudo pedir (Se ha caido la central) para que quien la llame lo sepa
 # Marca riego_activo a true, hasta que la central conteste con el final, y el operador se considerara ocupado
@@ -146,6 +168,7 @@ def pedir_riego(id_operador, id_ws, segundos, caudal=0, litros=0):
         "accion": "SOLICITAR",
         "caudal": caudal,
         "litros": litros,
+        "ip": IP_LOCAL,
     }
     print(f"[{id_operador}] Solicitando riego: {peticion}")
     k.enviar(productor, k.T_PETICIONES, peticion)
@@ -273,9 +296,10 @@ def menu(id_operador):
             )
 
 
-#Funciones del panel
+# Funciones del panel
 
-#Las estaciones que conoce el FO
+
+# Las estaciones que conoce el FO
 def ids_estaciones():
     return [s["id"] for s in estaciones] or ["(ninguna)"]
 
@@ -285,17 +309,39 @@ def boton_pedir(d):
     if d.get("estacion") not in [s["id"] for s in estaciones]:
         return "La estacion no esta en la lista"
 
-    if not pedir_riego(ID_OPERADOR,d["estacion"],int(d.get("segundos",0) or 0),float(d.get("caudal",0) or 0),float(d.get("litros",0) or 0),):
+    if not pedir_riego(
+        ID_OPERADOR,
+        d["estacion"],
+        int(d.get("segundos", 0) or 0),
+        float(d.get("caudal", 0) or 0),
+        float(d.get("litros", 0) or 0),
+    ):
         return "Imposible conectar con WM_Central"
 
     return f"Peticion enviada para {d['estacion']}"
 
+
 def boton_parar(d):
-    k.enviar(productor, k.T_PETICIONES, {"accion": "PARAR", "id_operador": ID_OPERADOR, "id_ws": d["estacion"]})
+    k.enviar(
+        productor,
+        k.T_PETICIONES,
+        {"accion": "PARAR", "id_operador": ID_OPERADOR, "id_ws": d["estacion"]},
+    )
     return f"Pedido parar {d['estacion']}"
 
+
 def estado_fo():
-    return {"operario": ID_OPERADOR, "central": "CAIDA" if central_caida else "conectada", "mis riegos": [{"estacion": st, "ultimo aviso": txt} for st,txt in list (mis_riegos.items())] or "ninguno todavia", "estaciones": estaciones,}
+    return {
+        "operario": ID_OPERADOR,
+        "central": "CAIDA" if central_caida else "conectada",
+        "mis riegos": [
+            {"estacion": st, "ultimo aviso": txt}
+            for st, txt in list(mis_riegos.items())
+        ]
+        or "ninguno todavia",
+        "estaciones": estaciones,
+    }
+
 
 ######################### MAIN ##########################
 if len(sys.argv) in (4, 5):
@@ -311,11 +357,36 @@ if len(sys.argv) in (4, 5):
     # Dos hilos en segundo plano (daemon) y respuestas de la central y lista de estaciones
     threading.Thread(target=consumidor, args=(ID_OPERADOR,), daemon=True).start()
     threading.Thread(target=escuchar_estados, daemon=True).start()
-    time.sleep(1)  # margen para que los consumidores arranquen antes de pedir cualquier cosa
+    time.sleep(
+        1
+    )  # margen para que los consumidores arranquen antes de pedir cualquier cosa
 
     if os.environ.get("WM_PANEL"):
-        panel_mini.arrancar(os.environ["WM_PANEL"], f"Operario {ID_OPERADOR}", estado_fo, [panel_mini.Accion("pedir","Pedir riego", boton_pedir,[("estacion", "Estacion",ids_estaciones), ("segundos", "Segundos(0 -> Sin limite)", "30"), ("caudal", "Caudal L/min (Vacio-> El de la estacion)", ""), ("litros", "Litros(vacio -> sin limite)", ""),],),
-        panel_mini.Accion("parar", "Parar mi riego", boton_parar, [("estacion", "Estacion", ids_estaciones)], peligro=True,),],)
+        panel_mini.arrancar(
+            os.environ["WM_PANEL"],
+            f"Operario {ID_OPERADOR}",
+            estado_fo,
+            [
+                panel_mini.Accion(
+                    "pedir",
+                    "Pedir riego",
+                    boton_pedir,
+                    [
+                        ("estacion", "Estacion", ids_estaciones),
+                        ("segundos", "Segundos(0 -> Sin limite)", "30"),
+                        ("caudal", "Caudal L/min (Vacio-> El de la estacion)", ""),
+                        ("litros", "Litros(vacio -> sin limite)", ""),
+                    ],
+                ),
+                panel_mini.Accion(
+                    "parar",
+                    "Parar mi riego",
+                    boton_parar,
+                    [("estacion", "Estacion", ids_estaciones)],
+                    peligro=True,
+                ),
+            ],
+        )
 
     # Si se paso fichero, se procesa primero y despues queda el menu
     if len(sys.argv) == 5:
