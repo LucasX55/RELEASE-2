@@ -15,14 +15,37 @@ import re
 import subprocess
 import sys
 import urllib.request
+import socket
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-CARPETA = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   #raiz del repo (donde esta el Dockerfile)
+CARPETA = os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__))
+)  # raiz del repo (donde esta el Dockerfile)
 IMAGEN = "wm"
 RED = "wm"
-PUERTO_MONITOR = 6001        #puerto interno del monitor (cada contenedor tiene su red: puede repetirse)
-PRIMER_PUERTO_PANEL = 20001  #los paneles de los contenedores se publican en 20001, 20002... (solo en este PC)
+PUERTO_MONITOR = (
+    6001  # puerto interno del monitor (cada contenedor tiene su red: puede repetirse)
+)
+PRIMER_PUERTO_PANEL = 20001  # los paneles de los contenedores se publican en 20001, 20002... (solo en este PC)
 ID_VALIDO = re.compile(r"^[A-Za-z0-9_-]{1,20}$")
+
+
+# Ip del pc
+def ip_pc():
+    if os.environ.get("WM_IP"):
+        return os.environ["WM_IP"]
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+
+    except OSError:
+        return "127.0.0.1"
+
+    finally:
+        s.close()
 
 
 def docker(*args):
@@ -35,14 +58,29 @@ def docker(*args):
 # Lo que ya hay: contenedores de este PC (por sus etiquetas) y lo que sabe la Central
 #########################################################################
 def contenedores():
-    ok, texto = docker("ps", "-a", "--filter", "label=wm.tipo", "--format", "{{json .}}")
+    ok, texto = docker(
+        "ps", "-a", "--filter", "label=wm.tipo", "--format", "{{json .}}"
+    )
     lista = []
     for linea in texto.splitlines() if ok else []:
         c = json.loads(linea)
-        etiquetas = dict(e.split("=", 1) for e in c.get("Labels", "").split(",") if "=" in e)
-        lista.append({"nombre": c["Names"], "tipo": etiquetas.get("wm.tipo"), "id": etiquetas.get("wm.id"),
-                      "panel": etiquetas.get("wm.panel"), "estado": c["State"], "detalle": c["Status"]})
-    return sorted(lista, key=lambda c: (c["tipo"] != "fo", len(c["id"] or ""), c["id"] or "", c["tipo"]))
+        etiquetas = dict(
+            e.split("=", 1) for e in c.get("Labels", "").split(",") if "=" in e
+        )
+        lista.append(
+            {
+                "nombre": c["Names"],
+                "tipo": etiquetas.get("wm.tipo"),
+                "id": etiquetas.get("wm.id"),
+                "panel": etiquetas.get("wm.panel"),
+                "estado": c["State"],
+                "detalle": c["Status"],
+            }
+        )
+    return sorted(
+        lista,
+        key=lambda c: (c["tipo"] != "fo", len(c["id"] or ""), c["id"] or "", c["tipo"]),
+    )
 
 
 def central():
@@ -55,13 +93,19 @@ def central():
 
 
 def orden_central(texto):
-    req = urllib.request.Request(f"http://{IP}:{PUERTO_WEB}/orden", data=texto.encode(), method="POST")
+    req = urllib.request.Request(
+        f"http://{IP}:{PUERTO_WEB}/orden", data=texto.encode(), method="POST"
+    )
     urllib.request.urlopen(req, timeout=5)
 
 
 def siguiente_numero(prefijo, ids):
     """Siguiente numero libre: ids = ["ST1", "ST7", "lucas"] -> 8"""
-    numeros = [int(i[len(prefijo):]) for i in ids if i.upper().startswith(prefijo) and i[len(prefijo):].isdigit()]
+    numeros = [
+        int(i[len(prefijo) :])
+        for i in ids
+        if i.upper().startswith(prefijo) and i[len(prefijo) :].isdigit()
+    ]
     return max(numeros, default=0) + 1
 
 
@@ -82,12 +126,35 @@ def preparar():
             raise RuntimeError("No se pudo construir la imagen: " + texto[-300:])
 
 
-def lanzar(tipo, id_, comando):
+def lanzar(tipo, id_, comando, entorno=()):
+    # Variables extra para el contenedor
     puerto = puerto_libre()
-    nombre = f"{tipo}-{id_.lower()}"
-    ok, texto = docker("run", "-dit", "--name", nombre, "--network", RED,
-                       "--label", f"wm.tipo={tipo}", "--label", f"wm.id={id_}", "--label", f"wm.panel={puerto}",
-                       "-e", "WM_PANEL=8000", "-p", f"127.0.0.1:{puerto}:8000", IMAGEN, *comando)
+    nombre = f"{tipo} {id_.lower()}"
+    extra = []
+
+    for variable in entorno:
+        extra += ["-e", variable]
+
+    ok, texto = docker(
+        "run",
+        "-dit",
+        "--name",
+        nombre,
+        "--network",
+        RED,
+        "--label",
+        f"wm.tipo={tipo}",
+        "--label",
+        f"wm.id={id_}",
+        "--label",
+        f"wm.panel={puerto}",
+        "-e",
+        "WM_PANEL=8000",
+        "-p",
+        f"127.0.0.1:{puerto}:8000",
+        IMAGEN,
+        *comando,
+    )
     if not ok:
         raise RuntimeError(texto[-300:])
     return nombre
@@ -96,39 +163,80 @@ def lanzar(tipo, id_, comando):
 #########################################################################
 # Acciones
 #########################################################################
-def estacion(id_, ubicacion, caudal):
+def estacion(id_, ubicacion, caudal, auto=True):
     """Lanza una estacion (monitor + engine). Si ya existe, no falla: explica que pasa."""
     if not ID_VALIDO.match(id_):
         return f"Id no válido: {id_}"
     locales = {c["nombre"]: c for c in contenedores()}
     monitor = locales.get(f"monitor-{id_.lower()}")
-    if monitor:                                         #ya existe en este PC
-        parados = [n for n in (monitor["nombre"], f"engine-{id_.lower()}") if n in locales and locales[n]["estado"] != "running"]
-        if parados:                                     #si alguna parte estaba caida, la levantamos
+    if monitor:  # ya existe en este PC
+        parados = [
+            n
+            for n in (monitor["nombre"], f"engine-{id_.lower()}")
+            if n in locales and locales[n]["estado"] != "running"
+        ]
+        if parados:  # si alguna parte estaba caida, la levantamos
             docker("start", *parados)
             return f"{id_} ya existía en este PC: he vuelto a levantar {', '.join(parados)}"
-        try:                                            #en marcha: solo cambiamos su ubicacion con su panel
+        try:  # en marcha: solo cambiamos su ubicacion con su panel
             datos = json.dumps({"ubicacion": ubicacion}).encode()
-            req = urllib.request.Request(f"http://127.0.0.1:{monitor['panel']}/accion/ubicacion", data=datos, method="POST")
-            return f"{id_} ya existe en este PC: " + urllib.request.urlopen(req, timeout=5).read().decode()
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{monitor['panel']}/accion/ubicacion",
+                data=datos,
+                method="POST",
+            )
+            return (
+                f"{id_} ya existe en este PC: "
+                + urllib.request.urlopen(req, timeout=5).read().decode()
+            )
         except Exception as e:
             return f"{id_} ya existe en este PC, pero su panel no responde ({e})"
     en_central = {s["id"]: s for s in central()["estaciones"]}
     if id_ in en_central and en_central[id_]["estado"] != "DESCONECTADA":
         return f"{id_} ya existe y está conectada desde otro PC: elige otro id"
     preparar()
-    lanzar("monitor", id_, ["python", "WM_WS/WM_WS_M.py", str(PUERTO_MONITOR), IP, str(PUERTO_CENTRAL), id_, ubicacion])
-    lanzar("engine", id_, ["python", "WM_WS/WM_WS_E.py", IP, str(PUERTO_KAFKA), f"monitor-{id_.lower()}",
-                           str(PUERTO_MONITOR), id_, str(caudal)])
+    lanzar(
+        "monitor",
+        id_,
+        [
+            "python",
+            "WM_WS/WM_WS_M.py",
+            str(PUERTO_MONITOR),
+            IP,
+            str(PUERTO_CENTRAL),
+            id_,
+            ubicacion,
+            f"https://{IP}:{PUERTO_REGISTRY}",
+        ],
+        ["WM_AUTO=1"] if auto else [],
+    )
+    lanzar(
+        "engine",
+        id_,
+        [
+            "python",
+            "WM_WS/WM_WS_E.py",
+            IP,
+            str(PUERTO_KAFKA),
+            f"monitor-{id_.lower()}",
+            str(PUERTO_MONITOR),
+            id_,
+            str(caudal),
+        ],
+    )
     if id_ in en_central:
         return f"{id_} ya existía en la Central (desconectada): vuelve a estar en marcha en '{ubicacion}'"
     return f"Lanzada {id_} en '{ubicacion}' a {caudal} L/min"
 
 
 def estaciones(cuantas, ubicacion, caudal):
-    ids = [s["id"] for s in central()["estaciones"]] + [c["id"] for c in contenedores() if c["tipo"] == "monitor"]
+    ids = [s["id"] for s in central()["estaciones"]] + [
+        c["id"] for c in contenedores() if c["tipo"] == "monitor"
+    ]
     n = siguiente_numero("ST", ids)
-    return "\n".join(estacion(f"ST{i}", f"{ubicacion} {i}", caudal) for i in range(n, n + cuantas))
+    return "\n".join(
+        estacion(f"ST{i}", f"{ubicacion} {i}", caudal) for i in range(n, n + cuantas)
+    )
 
 
 def operario(id_, nombre=""):
@@ -141,22 +249,56 @@ def operario(id_, nombre=""):
             docker("start", fo["nombre"])
             return f"{id_} ya existía en este PC: lo he vuelto a levantar"
         return f"{id_} ya está en marcha en este PC"
-    orden_central(f"alta {id_} {nombre or id_}")        #primero el alta en la Central (si ya estaba, no pasa nada)
+    orden_central(
+        f"alta {id_} {nombre or id_}"
+    )  # primero el alta en la Central (si ya estaba, no pasa nada)
     preparar()
-    lanzar("fo", id_, ["python", "WM_FO/WM_FO.py", IP, str(PUERTO_KAFKA), id_])
+    lanzar(
+        "fo",
+        id_,
+        ["python", "WM_FO/WM_FO.py", IP, str(PUERTO_KAFKA), id_],
+        [f"WM_IP={IP_PC}"],
+    )
     return f"Operario {id_} dado de alta y lanzado"
 
 
 def operarios(cuantos):
-    ids = [o["id"] for o in central().get("operarios", [])] + [c["id"] for c in contenedores() if c["tipo"] == "fo"]
+    ids = [o["id"] for o in central().get("operarios", [])] + [
+        c["id"] for c in contenedores() if c["tipo"] == "fo"
+    ]
     n = siguiente_numero("OP", ids)
     return "\n".join(operario(f"OP{i}", f"Operario {i}") for i in range(n, n + cuantos))
+
+
+# Oficina meteorologica del ordenador, las variables se escriben en el panel y pasan al contenedor
+def wm_w(clave_owm, clave_api):
+    if any(c["tipo"] == "wmw" for c in contenedores()):
+        return "WM_W ya esta lanzado en este PC: abrero desde la tabla"
+
+    if not clave_owm or not clave_api:
+        return "Hacen falta la API key de OpenWeather y la WM_API_KEY de API_Central"
+
+    preparar()
+
+    lanzar(
+        "wmw",
+        "W",
+        ["python", "WM_W/WM_W.py", f"https://{IP}:{PUERTO_API}"],
+        [f"WM_OWM_KEY={clave_owm}", f"WM_API_KEY={clave_api}"],
+    )
+
+    return "WM_W lanzado"
 
 
 def contenedor(nombre, que):
     if nombre not in {c["nombre"] for c in contenedores()}:
         return "No existe ese contenedor"
-    comandos = {"tirar": ["kill"], "parar": ["stop", "-t", "2"], "levantar": ["start"], "borrar": ["rm", "-f"]}
+    comandos = {
+        "tirar": ["kill"],
+        "parar": ["stop", "-t", "2"],
+        "levantar": ["start"],
+        "borrar": ["rm", "-f"],
+    }
     ok, texto = docker(*comandos[que], nombre)
     return f"{nombre}: {que} -> {'hecho' if ok else texto}"
 
@@ -169,7 +311,11 @@ def borrar_todo():
 
 def reconstruir():
     ok, texto = docker("build", "-t", IMAGEN, CARPETA)
-    return "Imagen reconstruida (los contenedores nuevos usarán el código nuevo)" if ok else texto[-400:]
+    return (
+        "Imagen reconstruida (los contenedores nuevos usarán el código nuevo)"
+        if ok
+        else texto[-400:]
+    )
 
 
 PAGINA = """<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -226,12 +372,22 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):
         que = self.path.rsplit("/", 1)[-1]
-        d = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        d = json.loads(
+            self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"
+        )
         try:
             if que == "estaciones":
-                texto = estaciones(int(d["cuantas"]), d.get("ubicacion") or "Jardin", float(d.get("caudal") or 10))
+                texto = estaciones(
+                    int(d["cuantas"]),
+                    d.get("ubicacion") or "Jardin",
+                    float(d.get("caudal") or 10),
+                )
             elif que == "estacion":
-                texto = estacion(d["id"], d.get("ubicacion") or f"Jardin {d['id']}", float(d.get("caudal") or 10))
+                texto = estacion(
+                    d["id"],
+                    d.get("ubicacion") or f"Jardin {d['id']}",
+                    float(d.get("caudal") or 10),
+                )
             elif que == "operarios":
                 texto = operarios(int(d["cuantos"]))
             elif que == "operario":
@@ -261,5 +417,9 @@ if __name__ == "__main__":
     PUERTO_CENTRAL = int(os.environ.get("WM_PUERTO_CENTRAL", 5050))
     PUERTO_KAFKA = int(os.environ.get("WM_PUERTO_KAFKA", 9092))
     PUERTO_WEB = int(os.environ.get("WM_PUERTO_WEB_CENTRAL", 8080))
+    PUERTO_REGISTRY = int(os.environ.get("WM_PUERTO_REGISTRY", 5000))
+    PUERTO_API = int(os.environ.get("WM_PUERTO_API", 5001))
+    IP_PC = ip_pc()
+
     print(f"WM_Lab en http://localhost:{PUERTO}  (Central {IP})")
     ThreadingHTTPServer(("127.0.0.1", PUERTO), Manejador).serve_forever()
