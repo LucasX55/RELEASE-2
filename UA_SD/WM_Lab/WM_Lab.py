@@ -129,7 +129,7 @@ def preparar():
 def lanzar(tipo, id_, comando, entorno=()):
     # Variables extra para el contenedor
     puerto = puerto_libre()
-    nombre = f"{tipo} {id_.lower()}"
+    nombre = f"{tipo}-{id_.lower()}"
     extra = []
 
     for variable in entorno:
@@ -150,6 +150,7 @@ def lanzar(tipo, id_, comando, entorno=()):
         f"wm.panel={puerto}",
         "-e",
         "WM_PANEL=8000",
+        *extra,
         "-p",
         f"127.0.0.1:{puerto}:8000",
         IMAGEN,
@@ -229,13 +230,14 @@ def estacion(id_, ubicacion, caudal, auto=True):
     return f"Lanzada {id_} en '{ubicacion}' a {caudal} L/min"
 
 
-def estaciones(cuantas, ubicacion, caudal):
+def estaciones(cuantas, ubicacion, caudal, auto=True):
     ids = [s["id"] for s in central()["estaciones"]] + [
         c["id"] for c in contenedores() if c["tipo"] == "monitor"
     ]
     n = siguiente_numero("ST", ids)
     return "\n".join(
-        estacion(f"ST{i}", f"{ubicacion} {i}", caudal) for i in range(n, n + cuantas)
+        estacion(f"ST{i}", f"{ubicacion} {i}", caudal, auto)
+        for i in range(n, n + cuantas)
     )
 
 
@@ -331,11 +333,15 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7eb;
 <h1>WM_Lab · este PC</h1><p>Central: <a href="http://__IP__:__WEB__" target="_blank">http://__IP__:__WEB__</a></p>
 <div class="caja"><b>Añadir</b>
 <div class="fila">Estaciones <input id="n_st" value="2"> ubicación <input id="ubic" value="Jardin" style="width:110px"> caudal L/min <input id="caudal" value="10">
-<button onclick="hacer('estaciones',{cuantas:v('n_st'),ubicacion:v('ubic'),caudal:v('caudal')})">Añadir estaciones</button></div>
+<button onclick="hacer('estaciones',{cuantas:v('n_st'),ubicacion:v('ubic'),caudal:v('caudal'),auto:c('auto')})">Añadir estaciones</button>
+<label><input type="checkbox" id="auto" checked style="width:auto"> alta y autenticación automáticas</label></div>
 <div class="fila">Estación concreta <input id="st_id" placeholder="ST3"> ubicación <input id="st_ubic" placeholder="Parque Norte" style="width:130px">
-<button onclick="hacer('estacion',{id:v('st_id'),ubicacion:v('st_ubic'),caudal:v('caudal')})">Lanzar / cambiar ubicación</button></div>
+<button onclick="hacer('estacion',{id:v('st_id'),ubicacion:v('st_ubic'),caudal:v('caudal'),auto:c('auto')})">Lanzar / cambiar ubicación</button></div>
 <div class="fila">Operarios <input id="n_op" value="2"> <button onclick="hacer('operarios',{cuantos:v('n_op')})">Añadir operarios</button>
  o uno concreto <input id="op_id" placeholder="lucas"> <button onclick="hacer('operario',{id:v('op_id')})">Añadir</button></div>
+<div class="fila">WM_W (solo en el PC 1) · API key OpenWeather <input id="k_owm" type="password" style="width:150px">
+ WM_API_KEY <input id="k_api" type="password" style="width:150px">
+ <button onclick="hacer('wmw',{owm:v('k_owm'),api:v('k_api')})">Lanzar WM_W</button></div>
 <div id="resp"></div></div>
 <div class="caja"><b>Contenedores de este PC</b>
 <div class="fila"><button class="gris" onclick="hacer('reconstruir',{})">Reconstruir imagen</button>
@@ -343,6 +349,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7eb;
 <table><thead><tr><th>Contenedor</th><th>Estado</th><th>Panel</th><th>Caídas y recuperación</th></tr></thead><tbody id="lista"></tbody></table></div>
 <script>
 function v(id){return document.getElementById(id).value.trim()}
+function c(id){return document.getElementById(id).checked}
 function esc(t){return String(t??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 async function hacer(que,datos){document.getElementById("resp").textContent="...";
  const r=await fetch("accion/"+que,{method:"POST",body:JSON.stringify(datos)});document.getElementById("resp").textContent=await r.text();lista();}
@@ -381,17 +388,23 @@ class Manejador(BaseHTTPRequestHandler):
                     int(d["cuantas"]),
                     d.get("ubicacion") or "Jardin",
                     float(d.get("caudal") or 10),
+                    d.get("auto", True),
                 )
             elif que == "estacion":
                 texto = estacion(
                     d["id"],
                     d.get("ubicacion") or f"Jardin {d['id']}",
                     float(d.get("caudal") or 10),
+                    d.get("auto", True),
                 )
             elif que == "operarios":
                 texto = operarios(int(d["cuantos"]))
             elif que == "operario":
                 texto = operario(d["id"])
+
+            elif que == "wmw":
+                texto = wm_w(d.get("owm", "").strip(), d.get("api", "").strip())
+
             elif que == "contenedor":
                 texto = contenedor(d["nombre"], d["que"])
             elif que == "borrar_todo":
