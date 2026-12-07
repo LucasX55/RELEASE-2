@@ -111,7 +111,7 @@ def verificar_token(id_ws, token):
             return None, "token incorrecto"
 
         if time.time() > fila[2]:
-            return None, " ha caducado el token"
+            return None, " token caducado"
 
         return fila[0], None
 

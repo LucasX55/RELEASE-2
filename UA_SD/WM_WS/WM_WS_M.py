@@ -50,6 +50,8 @@ en_fuga = True  # Si es igual a true, la estacion estara averiada
 
 engines = 0  # Cuantos engines hay conectados
 credencial = None  # la que nos da el registry en el alta
+token = None  # Token que se enseña a la central
+token_hasta = 0.0  # Hasta cuando valdra el token
 clave = None  # clave que da la central al autentificarse
 
 
@@ -82,6 +84,30 @@ def registry(metodo, ruta="", cuerpo=None):
     )
 
 
+# Guarda el token que da el Registry y calcula cuando caduca
+def guardar_token(datos):
+    global token, token_hasta
+    token = datos["token"]
+    token_hasta = time.time() + datos["valido_s"]
+
+
+# Pide un nuevo token al registry, enseña la credencial, si consigue el token devuelve true
+def pedir_token():
+    try:
+        r = registry("POST", f"/{WATERSTATION_ID}/token")
+
+    except requests.exceptions.RequestException:
+        print("WM_Registry no responde.")
+        return False
+
+    if r.status_code != 201:
+        print(f"El Registry no da token ({r.status_code}): {r.text[:80]}")
+        return False
+
+    guardar_token(r.json())
+    return True
+
+
 # Dar de alta a la estacion en el Registry
 def alta():
     global credencial
@@ -94,6 +120,7 @@ def alta():
 
     if r.status_code == 201:
         credencial = r.json()["credencial"]
+        guardar_token(r.json())  # Cuando damos de alta traemos el primer token
         with open(fichero_cred(), "w") as f:
             json.dump({"credencial": credencial}, f)
 
@@ -154,21 +181,31 @@ def baja():
 
 
 # Autentificarse con la central, si todo va bien contesta OK y la clave
-def autentificar():
+def autentificar(reintento=True):
     global central_socket, clave
 
     if not credencial:
         return "Primero hay que darse de alta en el Registry"
 
+    if (not token or time.time() > token_hasta - 30) and not pedir_token():
+        return "El Registry no da token: no se puede autenticar"
+
     try:
         crudo = socket.create_connection(ADDR_CENTARLITA, timeout=TIMEOUT_CENTRAL)
         s = CTX.wrap_socket(crudo)  # Se comprueba el certificado
         s.settimeout(TIMEOUT_CENTRAL)
-        send_message(s, f"AUTENTICAR#{WATERSTATION_ID}#{credencial}")
+        send_message(s, f"AUTENTICAR#{WATERSTATION_ID}#{token}")
         respuesta = recv_message(s)
 
     except Exception as e:
         return f"Imposible conectar con la Central: {e}"
+
+    if respuesta == "KO#TOKEN_CADUCADO" and reintento:
+        s.close()
+        print("La Central ha comunicado que el token ha caducado: pide otro")
+        if not pedir_token():
+            return "El Registry no da token: la autentificacion no es posible"
+        return autentificar(reintento=False)
 
     if not respuesta.startswith("OK#"):
         s.close()
