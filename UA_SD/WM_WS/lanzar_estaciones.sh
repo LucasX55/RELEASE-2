@@ -29,6 +29,7 @@ PUERTO_KAFKA=${KAFKA##*:}                 #lo que hay despues de los ":"
 
 #Puerto en el que escucha cada Monitor, puede ser el mismo para todos porque cada contenedor tiene su red interna
 PUERTO_MONITOR=${PUERTO_MONITOR:-6001}
+PUERTO_REGISTRY=${PUERTO_REGISTRY:-5000}
 
 #Red docker wm, el engine localiza a su monitor por el nombre del contenedor
 docker network create wm 2>/dev/null
@@ -40,8 +41,8 @@ for i in $(seq $PRIMERA $((PRIMERA + CUANTAS - 1))); do
         echo "ST$i ya existe, se salta (usa 'docker rm -f monitor-st$i engine-st$i' para recrearla)"
         continue
     fi
-    docker run -d --name monitor-st$i --network wm wm \
-    python WM_WS/WM_WS_M.py $PUERTO_MONITOR $IP_CENTRAL $PUERTO_CENTRAL ST$i "Jardin $i"
+    docker run -d --name monitor-st$i --network wm -e WM_AUTO=1 wm \
+    python WM_WS/WM_WS_M.py $PUERTO_MONITOR $IP_CENTRAL $PUERTO_CENTRAL ST$i "Jardin $i" "https://$IP_CENTRAL:$PUERTO_REGISTRY"
     docker run -dit --name engine-st$i --network wm wm \
     python WM_WS/WM_WS_E.py $IP_KAFKA $PUERTO_KAFKA monitor-st$i $PUERTO_MONITOR ST$i $CAUDAL
     echo "Lanzada ST$i"
