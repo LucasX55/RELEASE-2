@@ -17,13 +17,13 @@ import socket
 import sys
 import threading
 import time
+
 import requests
 
 # Para importar la carpeta /common
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from common import crypto, panel_mini, tls
 from common.protocol import ConnectionClosed, recv_message, send_message
-from common import crypto, tls, panel_mini
-
 
 # Cada cuantos segundos manda ping a la central
 LATIDO = float(os.environ.get("WM_LATIDO", 2))
@@ -265,17 +265,25 @@ def resuelta(id_ws):
 
 # Un hilo por cada Engine que este conectado. Cada segundo pregunta STATUS y actua segun que respuesta haya
 def com_engine(conn, addr, id_ws):
+    global engines
     print(f"[NUEVA CONEXION ENGINE] {addr} connected.")
+    engines += 1
 
     # Si el engine no conteta a tiempo, recv_message lanza la excepcion y se trata como si fuera una caida
     conn.settimeout(TIMEOUT_ENGINE)
+    enviada = object()
     connected = True
 
     while connected:
         try:
-            ping_msg = f"STATUS#{id_ws}"
-            send_message(conn, ping_msg)
+            if clave != enviada:  # Clave nueva o que se ha revocado, hay que pasarla
+                actual = clave
+                send_message(conn, f"CLAVE#{actual or ''}")
+                recv_message(conn)
+                enviada = actual
+                continue
 
+            send_message(conn, f"STATUS#{id_ws}")
             msg = recv_message(conn)
 
             # El Engine dice KO: fuga simuilada. Avisamos a la central.
@@ -298,7 +306,7 @@ def com_engine(conn, addr, id_ws):
             fuga(id_ws)
             connected = False
 
-    print("ADIOS. TE ESPERO EN OTRA OCASION")
+    engines -= 1
     conn.close()
 
 
@@ -306,44 +314,30 @@ def com_engine(conn, addr, id_ws):
 def latido(id_ws):
     while True:
         time.sleep(LATIDO)
-        enviar_central(f"PING#{id_ws}")
+        if clave:
+            enviar_central(f"PING#{id_ws}")
 
 
 # Menu
 def menu():
-    print("Ordenes: alta | ubicacion <nueva> | baja | estado | salir")
+    op_menu = {"1": alta, "2": baja, "3": pulsar_autentificar, "4": estado_monitor}
 
     while True:
+        print(
+            "\n 1) alta en Registry 2) baja 3) autenticar en la Central 4) estado 5) cambiar ubicacion"
+        )
+
         try:
-            p = input(f"{WATERSTATION_ID}>").split(maxsplit=1)
+            opcion = input("WS_M> ").strip()
 
         except EOFError:
             return
 
-        if not p:
-            continue
+        if opcion in op_menu:
+            print(op_menu[opcion]())
 
-        o = p[0].lower()
-
-        if o == "alta":
-            print(alta())
-
-        elif o == "ubicacion" and len(p) == 2:
-            print(cambiar_ubicacion(p[1]))
-
-        elif o == "baja":
-            print(baja())
-
-        elif o == "estado":
-            print(
-                f"Registrada:{'si' if credencial else 'no'} | "
-                f"autenticada:{'si' if clave else 'no'} | ubicacion: {UBICACION}"
-            )
-
-        elif o == "salir":
-            os._exit(
-                0
-            )  # Cerramos el monitor por completo, da iguaL que haya hilos abiertos
+        elif opcion == "5":
+            print(cambiar_ubicacion(input("Nueva ubicacion: ")))
 
 
 # Servidor que espera a los engines, cada conexion nueva se atiende en su propio hilo.
@@ -361,30 +355,75 @@ def start(server_socket, id, addr_escuchar):
         print(f"[CONEXIONES ACTIVAS] {CONEX_ACTIVAS}")
 
 
+def estado_monitor():
+    return {
+        "estacion": WATERSTATION_ID,
+        "ubicacion": UBICACION,
+        "registrada (credencial)": "si" if credencial else "no",
+        "autentificada (clave)": "si" if clave else "no",
+        "engine": "conectado" if engines else "sin engine",
+        "averia": "si" if en_fuga else "no",
+    }
+
+
+def pulsar_autentificar():
+    cargar_cred()
+    return autentificar()
+
+
 ######################### MAIN ##########################
 
 
-if len(sys.argv) == 6:
+if len(sys.argv) in (6, 7):
     PUERTO_ESCOLTA = int(sys.argv[1])  # Puerto donde se escucha al engine
     IP_CENTRALITA = sys.argv[2]
     PUERTO_CENTRALITA = int(sys.argv[3])
     WATERSTATION_ID = sys.argv[4]
     UBICACION = sys.argv[5]
-
+    URL_REGISTRY = (
+        sys.argv[6] if len(sys.argv) == 7 else "https://localhost:5000"
+    ).rstrip("/")
     ADDR_CENTARLITA = (IP_CENTRALITA, PUERTO_CENTRALITA)
+    CTX = tls.contexto_cliente(CERT)
 
-    # Si ya hay credencial guardada de una ejecucion previa, se lee
-    if os.path.exists(fichero_cred()):
-        with open(fichero_cred(), "r") as f:
-            credencial = json.load(f).get("credencial")
+    if os.environ.get("WM_PANEL"):
+        panel_mini.arrancar(
+            os.environ["WM_PANEL"],
+            f"Monitor {WATERSTATION_ID}",
+            estado_monitor,
+            [
+                panel_mini.Accion("alta", "Alta en el Registry", lambda d: alta()),
+                panel_mini.Accion(
+                    "autenticar",
+                    "Autenticar en la Central",
+                    lambda d: pulsar_autentificar(),
+                ),
+                panel_mini.Accion(
+                    "ubicacion",
+                    "Cambiar ubicación",
+                    lambda d: cambiar_ubicacion(d.get("ubicacion", "")),
+                    [("ubicacion", "Nueva ubicación", "")],
+                ),
+                panel_mini.Accion(
+                    "baja", "Baja en el Registry", lambda d: baja(), peligro=True
+                ),
+            ],
+        )
 
-    threading.Thread(target=menu, daemon=True).start()  # Hilo del menu de usuario
+    cargar_cred()
 
-    # Se bloquea hasta conectar con la central
-    conectar_central()
+    if not credencial and os.environ.get("WM_AUTO") == "1":
+        print(alta())
+
+    if credencial:
+        print(autentificar())
+
+    else:
+        print("Sin credencial: usa 'alta' y luego 'autenticar'")
 
     # Arraca el latido en segundo plano
     threading.Thread(target=latido, args=(WATERSTATION_ID,), daemon=True).start()
+    threading.Thread(target=menu, daemon=True).start()  # Hilo del menu de usuario
 
     # Abrir el servidor para el engine, SO_REUSADOR permite relanzar el monitor enseguida
     server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -398,5 +437,5 @@ if len(sys.argv) == 6:
 
 else:
     print(
-        "Uso: python WM_WS_M.py <puerto_escolta> <ip_central> <puerto_central> <id_estacion> <ubicacion>"
+        "Uso: python WM_WS_M.py <puerto_escolta> <ip_central> <puerto_central> <id_estacion> <ubicacion> [url_registry]"
     )
