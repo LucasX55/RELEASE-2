@@ -280,7 +280,12 @@ def menu(id_operador):
             k.enviar(
                 productor,
                 k.T_PETICIONES,
-                {"accion": "PARAR", "id_operador": id_operador, "id_ws": partes[1]},
+                {
+                    "accion": "PARAR",
+                    "id_operador": id_operador,
+                    "id_ws": partes[1],
+                    "ip": IP_LOCAL,
+                },
             )
             print(f"[{id_operador}] Pidiendo parar el riego de {partes[1]}")
 
@@ -325,7 +330,12 @@ def boton_parar(d):
     k.enviar(
         productor,
         k.T_PETICIONES,
-        {"accion": "PARAR", "id_operador": ID_OPERADOR, "id_ws": d["estacion"]},
+        {
+            "accion": "PARAR",
+            "id_operador": ID_OPERADOR,
+            "id_ws": d["estacion"],
+            "ip": IP_LOCAL,
+        },
     )
     return f"Pedido parar {d['estacion']}"
 
