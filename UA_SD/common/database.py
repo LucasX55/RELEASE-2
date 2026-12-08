@@ -49,6 +49,23 @@ class Database:
                 );
             """)
 
+            self.conn.executescript("""
+                CREATE TABLE IF NOT EXISTS claves_ws(
+                    id TEXT PRIMARY KEY,
+                    clave TEXT NOT NULL,
+                    creada TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS alertas_clima(
+                    id_ws TEXT PRIMARY KEY,
+                    motivo TEXT, ciudad TEXT, temp_c REAL,
+                    ts TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS clima(
+                    id_ws TEXT PRIMARY KEY,
+                    ciudad TEXT, temp_c REAL, condicion TEXT, alerta INTEGER,
+                    ts TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+            """) #clave simetrica de cada estacion, alertas de clima activas y ultima lectura del clima
             try:
                 self.conn.execute("ALTER TABLE stations ADD COLUMN status TEXT DEFAULT 'DESCONECTADA'") #columna nueva para BDs antiguas; si ya existe da error y lo ignoramos
             except sqlite3.OperationalError:
@@ -117,6 +134,7 @@ class Database:
         self._ejecutar("UPDATE stations SET status = ? WHERE id = ?", (status, st_id)) #ultimo estado de la estacion, lo guarda la central cuando cambia
 
 
+    # ---- Fase 0: lo que necesitan el panel con botones y el panel del laboratorio ----
     def get_operators(self):
         return self._consultar("SELECT id, name FROM operators ORDER BY length(id), id") #OP1, OP2... OP10
 
@@ -128,3 +146,15 @@ class Database:
 
     def last_irrigations(self, n=30):
         return self._consultar("SELECT * FROM irrigations ORDER BY id DESC LIMIT ?", (n,))
+
+    def clave_de(self, st_id):
+        filas = self._consultar("SELECT clave FROM claves_ws WHERE id = ?", (st_id,))
+        return filas[0]["clave"] if filas else None
+
+    def guardar_clave(self, st_id, clave):
+        self._ejecutar("INSERT OR REPLACE INTO claves_ws(id, clave) VALUES(?, ?)", (st_id, clave))
+        return clave
+
+    def borrar_clave(self, st_id):
+        self._ejecutar("DELETE FROM claves_ws WHERE id = ?", (st_id,))
+
