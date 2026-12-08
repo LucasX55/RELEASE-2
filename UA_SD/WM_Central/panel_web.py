@@ -82,7 +82,9 @@ PAGINA = """<!doctype html>
 
 <script>
 const NOMBRES = {"DISPONIBLE": "Disponible (Available)", "REGANDO": "Regando (Watering)", "FUGA": "Fuga (Leak)",
-                 "FUERA DE SERVICIO": "Out of Service", "DESCONECTADA": "Desconectada (Disconnected)"};
+                 "FUERA DE SERVICIO": "Out of Service", "DESCONECTADA": "Desconectada (Disconnected)",
+                 "SIN CLAVE": "Sin clave (Out of Service)", "FUERA DE SERVICIO (CLIMA ADVERSO)": "Clima adverso (Out of Service)",
+                 "ERROR DE CLAVE": "Error de clave (Out of Service)"};
 let datos = {estaciones: [], operarios: []};
 function esc(t) { return String(t ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 async function orden(texto) { await fetch("orden", { method: "POST", body: texto }); refrescar(); }
