@@ -7,6 +7,9 @@ import time
 
 import requests
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from common import panel_mini
+
 PERIODO = float(os.environ.get("WM_PERIODO", 4))  # Segundos entre las consultas
 MAX_LLAMADAS = int(os.environ.get("WM_MAX_LLAMADAS", 4))
 OWM_KEY = os.environ.get("WM_OWM_KEY", "")  # API de OpenWeather
@@ -97,6 +100,12 @@ def ciclo():
             ciudades
         )  # Vamos trabajar usando una copia para que asi mientras tanto el menu pueda cambiar de ciudades
 
+    # Si a una estacion se le quita la ciudad por cualquier medio, se cancela
+    for st in [s for s, activa in alerta.items() if activa and s not in copia]:
+        if api("DELETE", f"/api/v1/alertas/{st}"):
+            alerta[st] = False
+            print(f"[WM_W] Alerta cancelada {st}: ya no tiene ciudad")
+
     # Primero consultamos Openweather, cada ciudad se consulta una sola vez aunque varias estaciones la compartan
     distintas = sorted(set(copia.values()))
 
@@ -173,6 +182,48 @@ def bucle(fichero):
         time.sleep(PERIODO)
 
 
+# Esto es lo que se ve en el panel web
+def estado_wmw():
+    with lock:
+        asignadas = dict(ciudades)
+
+    return {
+        "ciudades": ", ".join(f"{st} = {c}" for st, c in sorted(asignadas.items()))
+        or "ninguna",
+        "alertas activas": ", ".join(st for st, a in sorted(alerta.items()) if a)
+        or "ninguna",
+        "ultimas lecturas": "; ".join(
+            f"{c}: {l['temp_c']} C {l['condicion']}" for c, l in sorted(cache.items())
+        )
+        or "ninguna",
+        "periodo (s)": PERIODO,
+        "API_Central": API,
+    }
+
+
+# Botones del panel
+def boton_ciudad(d):
+    st = (d.get("estacion") or "").strip()
+    ciudad = (d.get("ciudad") or "").strip()
+
+    if not st or not ciudad:
+        return "Hacen falta la estacion y la ciudad"
+
+    with lock:
+        ciudades[st] = ciudad
+
+    return f"{st} -> {ciudad}"
+
+
+def boton_quitar(d):
+    st = (d.get("estacion") or "").strip()
+
+    with lock:
+        existia = ciudades.pop(st, None)
+
+    return f"{st} quitada" if existia else f"{st} no tenia ciudad"
+
+
 # Menu por teclado
 def menu():
     print("Ordenes: ciudad <ST> <ciudad> | quitar <ST> | listar | salir")
@@ -223,4 +274,30 @@ if __name__ == "__main__":
     threading.Thread(
         target=bucle, args=(sys.argv[2] if len(sys.argv) == 3 else None,), daemon=True
     ).start()
+
+    if os.environ.get("WM_PANEL"):
+        panel_mini.arrancar(
+            os.environ["WM_PANEL"],
+            "WM_W",
+            estado_wmw,
+            [
+                panel_mini.Accion(
+                    "ciudad",
+                    "Asignar ciudad a una estacion",
+                    boton_ciudad,
+                    [
+                        ("estacion", "Estacion (ST1...) ", ""),
+                        ("ciudad", "Ciudad", "Alicante"),
+                    ],
+                ),
+                panel_mini.Accion(
+                    "quitar",
+                    "Quitar una estacion",
+                    boton_quitar,
+                    [("estacion", "Estacion", lambda: sorted(ciudades))],
+                    peligro=True,
+                ),
+            ],
+        )
+
     menu()
