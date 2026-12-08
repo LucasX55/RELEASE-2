@@ -29,6 +29,9 @@ alerta = {}  # id de estacion -> envia True si hay alerta confirmada
 cache = {}  # ciudad -> ultima lectura{temp_c, condicion}
 lock = threading.Lock()  # El menu y el ciclo usan las ciudades a la vez
 turno = 0  # Rotar las ciudades si hay mas del maximo de llamadas
+owm_avisado = None  # Lo ultimo que se le dijo a la Central de OpenWeather
+SIN_CLIMA = "Imposible acceder al clima. Conexión con OpenWeather no disponible."
+sincronizando = False  # Se pone a true cuando se han leido de la API las alertas que tenia la central
 
 
 # Lee ciudades.txt y lo cargara en "ciudades"
@@ -56,16 +59,24 @@ def consultar(ciudad):
         if r.status_code != 200:
             # 401 = clave no válida o no activa, 404 = ciudad no encontrada 429 = demasiadas llamadas
             print(f"[WM_W] OpenWeather {r.status_code} para '{ciudad}': {r.text[:80]}")
-            return None
-        j = r.json()
-        return {
-            "temp_c": round(j["main"]["temp"] - 273.15, 1),
-            "condicion": j["weather"][0]["main"],
-        }  # Como OpenWeather nos da la temperatura en Kelvins hay que pasarla a *C
+            return None, r.status_code == 401 or r.status_code >= 500
 
-    except (requests.RequestException, KeyError, ValueError) as e:
+        j = r.json()
+        return (
+            {
+                "temp_c": round(j["main"]["temp"] - 273.15, 1),
+                "condicion": j["weather"][0]["main"],
+            },
+            False,
+        )  # Como OpenWeather nos da la temperatura en Kelvins hay que pasarla a *C
+
+    except requests.RequestException as e:
         print(f"[WM_W] Error consultando '{ciudad}': {e}")
-        return None
+        return None, True
+
+    except (KeyError, ValueError) as e:
+        print(f"[WM_W] Respuesta rara de OpenWeather para '{ciudad}': {e}")
+        return None, False
 
 
 # Llamada REST a la API_Central, si sale bien devuelve true y en caso contrario False
@@ -92,9 +103,59 @@ def api(metodo, ruta, cuerpo=None):
         return False
 
 
+# Le dice a la central si openweather contesta
+def avisar_openweather(va_todo_ok):
+    global owm_avisado
+
+    if va_todo_ok == owm_avisado:
+        return
+
+    if not va_todo_ok:
+        print(f"[WM_W] {SIN_CLIMA}")
+
+    elif owm_avisado is not None:  # Si antes estaba caido
+        print("[WM_W] Conexion con OpenWeather restablecida")
+
+    if api(
+        "PUT",
+        "/api/v1/openweather",
+        {"disponible": va_todo_ok, "error": "" if va_todo_ok else SIN_CLIMA},
+    ):
+        owm_avisado = va_todo_ok
+
+
+# Al rrancar las alertas que la central ya tiene se van a marcar como avisadas
+def sincronizar_alertas():
+    try:
+        r = requests.get(
+            API + "/api/v1/estaciones",
+            timeout=3,
+            verify=CERT if API.startswith("https") else True,
+        )
+
+        for e in r.json():
+            if e.get("alerta"):
+                alerta[e["id"]] = True
+
+        print(
+            f"[WM_W] Alertas que ya tenia la Central: {[st for st, a in alerta.items() if a] or 'ninguna'}"
+        )
+        return True
+
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        print(
+            "[WM_W] Imposible conectar con la API_Central para ver sus alertas (Reintento en el proximo ciclo)"
+        )
+        return False
+
+
 # Vuelta completa, se consulta OpenWeather y para cada estacion manda la lectura y avisa si ha cambiado el estado
 def ciclo():
-    global turno
+    global turno, sincronizando
+
+    if not sincronizando:
+        sincronizando = sincronizar_alertas()
+
     with lock:
         copia = dict(
             ciudades
@@ -115,13 +176,18 @@ def ciclo():
             MAX_LLAMADAS, len(distintas)
         )  # Hay que tener en cuenta que si hay mas ciudades que MAX_LLAMADAS, iremos rotando, cada ciclo tendre unas distintas
 
+        caidas = 0
+
         for i in range(n):
             c = distintas[(turno + i) % len(distintas)]
-            lec = consultar(c)
+            lec, caido = consultar(c)
+            caidas += caido
 
             if lec:
                 cache[c] = lec
         turno = (turno + n) % len(distintas)
+
+        avisar_openweather(caidas < n)
 
     # Ahora notificamos a la API_Central
     for st, ciudad in copia.items():
@@ -196,6 +262,7 @@ def estado_wmw():
             f"{c}: {l['temp_c']} C {l['condicion']}" for c, l in sorted(cache.items())
         )
         or "ninguna",
+        "OpenWeather": SIN_CLIMA if owm_avisado is False else "responde",
         "periodo (s)": PERIODO,
         "API_Central": API,
     }
@@ -301,3 +368,6 @@ if __name__ == "__main__":
         )
 
     menu()
+
+    while os.environ.get("WM_PANEL"):
+        time.sleep(60)
