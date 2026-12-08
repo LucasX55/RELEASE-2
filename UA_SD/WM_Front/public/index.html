@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>WaterManagement · Panel de la Central</title>
+    <style>
+        body {
+            font-family: system-ui, sans-serif;
+            margin: 0;
+            background: #f4f6f8;
+            color: #1c2733;
+        }
+
+        header {
+            background: #12324a;
+            color: #fff;
+            padding: 12px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        main {
+            padding: 16px 20px;
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+            gap: 16px;
+        }
+
+        section {
+            background: #fff;
+            border-radius: 8px;
+            padding: 12px 14px;
+            box-shadow: 0 1px 3px #0002;
+            overflow-x: auto;
+        }
+
+        section.ancha {
+            grid-column: 1 / -1;
+        }
+
+        h2 {
+            font-size: 15px;
+            margin: 0 0 8px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13px;
+        }
+
+        th,
+        td {
+            text-align: left;
+            padding: 4px 6px;
+            border-bottom: 1px solid #e3e8ee;
+            white-space: nowrap;
+        }
+
+        th {
+            color: #5b6b7a;
+            font-weight: 600;
+        }
+
+        ul {
+            margin: 0;
+            padding-left: 18px;
+            font-size: 13px;
+        }
+
+        li {
+            margin: 2px 0;
+        }
+
+        .vacio {
+            color: #8a96a3;
+            font-size: 13px;
+        }
+
+        .estado {
+            padding: 2px 8px;
+            border-radius: 10px;
+            color: #fff;
+            font-weight: 600;
+        }
+
+        .DISPONIBLE {
+            background: #2e9e5b;
+        }
+
+        .REGANDO {
+            background: #1f7ae0;
+        }
+
+        .FUGA {
+            background: #d93025;
+        }
+
+        .FUERA {
+            background: #e8870e;
+        }
+
+        .CLIMA {
+            background: #7b4fc9;
+        }
+
+        .DESCONECTADA {
+            background: #8a96a3;
+        }
+
+        .SINCLAVE,
+        .ERROR {
+            background: #b3261e;
+        }
+
+        .si {
+            color: #2e9e5b;
+            font-weight: 600;
+        }
+
+        .no {
+            color: #b3261e;
+            font-weight: 600;
+        }
+
+        .alerta {
+            background: #fdecea;
+            color: #b3261e;
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-weight: 600;
+        }
+
+        /* Banner rojo de arriba: solo se ve si tiene la clase "rojo" */
+        #aviso {
+            display: none;
+            padding: 10px 20px;
+            color: #fff;
+            font-weight: 600;
+        }
+
+        #aviso.rojo {
+            display: block;
+            background: #b3261e;
+        }
+    </style>
+</head>
+
+<body>
+    <header><b>WaterManagement · Panel de la Central</b><span id="hora"></span></header>
+    <div id="aviso"></div>
+
+    <main>
+        <section class="ancha">
+            <h2>Estaciones</h2>
+            <div id="estaciones"></div>
+        </section>
+        <section>
+            <h2>Clima (WM_W)</h2>
+            <div id="clima"></div>
+        </section>
+        <section>
+            <h2>Alertas de clima activas</h2>
+            <div id="alertas"></div>
+        </section>
+        <section>
+            <h2>Operarios</h2>
+            <div id="operarios"></div>
+        </section>
+        <section>
+            <h2>Riegos en curso</h2>
+            <div id="riegos"></div>
+        </section>
+        <section>
+            <h2>Mensajes de error</h2>
+            <div id="m_error"></div>
+        </section>
+        <section>
+            <h2>Mensajes de WM_W</h2>
+            <div id="m_wmw"></div>
+        </section>
+        <section>
+            <h2>Otros mensajes de la Central</h2>
+            <div id="m_otros"></div>
+        </section>
+        <section>
+            <h2>Últimos riegos</h2>
+            <div id="historico"></div>
+        </section>
+        <section class="ancha">
+            <h2>Auditoría (últimos eventos)</h2>
+            <div id="eventos"></div>
+        </section>
+    </main>
+
+    <script>
+        const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        const $ = (id) => document.getElementById(id);
+        const sino = (v) => (v ? '<span class="si">sí</span>' : '<span class="no">no</span>');
+
+
+        function claseEstado(estado) {
+            if (estado.includes("CLIMA")) return "CLIMA";
+            if (estado === "SIN CLAVE") return "SINCLAVE";
+            if (estado === "ERROR DE CLAVE") return "ERROR";
+            return estado.split(" ")[0];
+        }
+
+        const ES_ERROR = /imposible|no disponible|error|\bKO\b|caducad|revocad|fuga|averia|avería|denegad|fuera de servicio/i;
+        const ES_WMW = /alerta|clima|helada|lluvia|openweather|wm_w/i;
+
+        function lista(textos, vacio) {
+            if (!textos.length) return `<div class="vacio">${vacio}</div>`;
+            return "<ul>" + textos.map((t) => `<li>${esc(t)}</li>`).join("") + "</ul>";
+        }
+
+        function tabla(columnas, filas, vacio) {
+            if (!filas.length) return `<div class="vacio">${vacio}</div>`;
+            const cabecera = columnas.map((c) => `<th>${c[0]}</th>`).join("");
+            const cuerpo = filas.map((f) => "<tr>" + columnas.map((c) => `<td>${c[1](f)}</td>`).join("") + "</tr>").join("");
+            return `<table><thead><tr>${cabecera}</tr></thead><tbody>${cuerpo}</tbody></table>`;
+        }
+
+        function pintar(d) {
+            $("hora").textContent = new Date().toLocaleTimeString();
+
+            const avisos = [];
+            if (d.errores.length) avisos.push("Imposible conectar con la API_Central (" + d.errores.join(", ") + ")");
+            if (d.mensajes.clima_error) avisos.unshift("CLIMA: " + d.mensajes.clima_error);
+            $("aviso").className = avisos.length ? "rojo" : "";
+            $("aviso").textContent = avisos.join("  ·  ");
+
+            $("estaciones").innerHTML = tabla([
+                ["Id", (e) => `<b>${esc(e.id)}</b>`],
+                ["Ubicación", (e) => esc(e.ubicacion)],
+                ["Estado", (e) => `<span class="estado ${claseEstado(e.estado)}">${esc(e.estado)}</span>`],
+                ["Registrada", (e) => sino(e.registrada)],
+                ["Conectada", (e) => sino(e.activa)],
+                ["Clave", (e) => sino(e.clave)],
+                ["Token", (e) => esc(e.token)],
+                ["Alerta", (e) => (e.alerta ? `<span class="alerta">${esc(e.alerta)}</span>` : "—")],
+                ["Operario", (e) => esc(e.operario || "—")],
+                ["L/min", (e) => e.caudal],
+                ["Litros", (e) => e.volumen],
+            ], d.estaciones, "No hay estaciones");
+
+            $("clima").innerHTML = tabla([
+                ["Estación", (c) => esc(c.id_ws)],
+                ["Ciudad", (c) => esc(c.ciudad)],
+                ["Temp.", (c) => c.temp_c + " °C"],
+                ["Condición", (c) => esc(c.condicion)],
+                ["Alerta", (c) => (c.alerta ? '<span class="alerta">sí</span>' : "no")],
+                ["Hora (UTC)", (c) => esc(c.ts)],
+            ], d.clima, "Sin lecturas de clima");
+
+            $("alertas").innerHTML = tabla([
+                ["Estación", (e) => `<b>${esc(e.id)}</b>`],
+                ["Ubicación", (e) => esc(e.ubicacion)],
+                ["Motivo", (e) => `<span class="alerta">${esc(e.alerta)}</span>`],
+            ], d.estaciones.filter((e) => e.alerta), "Ninguna alerta activa");
+
+            $("operarios").innerHTML = tabla([
+                ["Id", (o) => esc(o.id)],
+                ["Nombre", (o) => esc(o.nombre)],
+                ["Regando en", (o) => esc(o.regando || "—")],
+            ], d.operarios, "Sin operarios");
+
+            $("riegos").innerHTML = tabla([
+                ["Estación", (r) => esc(r.id_ws)],
+                ["Operario", (r) => esc(r.id_operador)],
+                ["L/min", (r) => r.caudal],
+                ["Litros", (r) => r.volumen],
+            ], d.riegos, "Ningún riego en curso");
+
+            const deError = [], deWmw = [], otros = [];
+            for (const m of d.mensajes.mensajes.slice().reverse()) {
+                (ES_ERROR.test(m) ? deError : ES_WMW.test(m) ? deWmw : otros).push(m);
+            }
+            $("m_error").innerHTML = lista(deError, "Sin errores");
+            $("m_wmw").innerHTML = lista(deWmw, "Sin mensajes de WM_W");
+            $("m_otros").innerHTML = lista(otros, "Sin mensajes");
+
+            $("historico").innerHTML = tabla([
+                ["Estación", (h) => esc(h.station)],
+                ["Operario", (h) => esc(h.operator)],
+                ["Inicio (UTC)", (h) => esc(h.started_at)],
+                ["Duración (s)", (h) => h.duration_s],
+                ["Litros", (h) => h.volume_l],
+                ["Motivo", (h) => esc(h.reason)],
+            ], d.historico, "Sin riegos todavía");
+
+            $("eventos").innerHTML = tabla([
+                ["Hora (UTC)", (e) => esc(e.ts)],
+                ["IP", (e) => esc(e.origen_ip)],
+                ["Quién", (e) => esc(e.actor)],
+                ["Acción", (e) => `<b>${esc(e.accion)}</b>`],
+                ["Detalle", (e) => esc(JSON.stringify(e.detalle))],
+            ], d.eventos.slice().reverse(), "Sin eventos");
+        }
+
+        async function pedir(ruta, vacio, errores) {
+            try {
+                const r = await fetch("/api/v1" + ruta);
+                if (!r.ok) throw new Error("HTTP " + r.status);
+                return await r.json();
+            } catch (e) {
+                errores.push(ruta);
+                return vacio;
+            }
+        }
+
+        async function refrescar() {
+            const errores = [];
+            const [estaciones, operarios, riegos, clima, historico, eventos, mensajes] = await Promise.all([
+                pedir("/estaciones", [], errores),
+                pedir("/operarios", [], errores),
+                pedir("/riegos", [], errores),
+                pedir("/clima", [], errores),
+                pedir("/historico?n=15", [], errores),
+                pedir("/eventos?n=15", [], errores),
+                pedir("/mensajes", { mensajes: [], clima_error: "" }, errores),
+            ]);
+            pintar({ estaciones, operarios, riegos, clima, historico, eventos, mensajes, errores });
+        }
+
+        refrescar();
+        setInterval(refrescar, 2000);
+
+    </script>
+</body>
+
+</html>
