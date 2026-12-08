@@ -7,7 +7,7 @@
 #   - Hacia el ENGINE (sockets): hace de servidor, le pregunta "STATUS" cada
 #     segundo y según conteste (OK / KO) o deje de contestar, avisa a la Central.
 #
-# Uso: python WM_WS_M.py <puerto_escolta> <ip_central> <puerto_central> <id_estacion> <ubicacion>
+# Uso: python WM_WS_M.py <puerto_escolta> <ip_central> <puerto_central> <id_estacion> <ubicacion> [url_registry]
 # ============================================================================
 
 # Librerias
@@ -22,6 +22,7 @@ import requests
 
 # Para importar la carpeta /common
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from common import crypto, panel_mini, tls
 from common.protocol import ConnectionClosed, recv_message, send_message
 
 # Cada cuantos segundos manda ping a la central
@@ -47,13 +48,35 @@ candado = (
 )  # Evita que dos hilos usen el socket de la central al mismo tiempo
 en_fuga = True  # Si es igual a true, la estacion estara averiada
 
-credencial = None
-clave = None
+engines = 0  # Cuantos engines hay conectados
+credencial = None  # la que nos da el registry en el alta
+token = None  # Token que se enseña a la central
+token_hasta = 0.0  # Hasta cuando valdra el token
+clave = None  # clave que da la central al autentificarse
+
+renovar_desde = 0.0  # A partir de cuando se renovara el token
+no_renovar = False  # dejar que el token caduque estando conectada
+ultimo_intento = 0.0  # ultima vez que se intento renovar
+clave_buena = None  # Clave para hacer pruebas
+aviso = ""  # Problema actual ya sea con la central o el registry, si esta asi "" no tendra problemas
+NO_REGISTRY = "WM_Registry no responde"
+ILEGIBLE = "Mensajes con WM_Central no comprensibles"
 
 
 # El fichero donde se guarda la credencial de la estacion
 def fichero_cred():
-    return f"cred_{WATERSTATION_ID}.json"
+    return os.path.join(os.environ.get("WM_DATOS", "."), f"cred_{WATERSTATION_ID}.json")
+
+
+def cargar_cred():
+    global credencial
+
+    try:
+        with open(fichero_cred()) as f:
+            credencial = json.load(f)["credencial"]
+
+    except (FileNotFoundError, ValueError, KeyError):
+        credencial = None
 
 
 # Preticion al registry por HTTPS
@@ -69,6 +92,39 @@ def registry(metodo, ruta="", cuerpo=None):
     )
 
 
+# El problema actual
+def avisar(texto):
+    global aviso
+
+    if texto != aviso:
+        aviso = texto
+        print(texto or "Comunicacion con WM_Central correcta")
+
+
+# Guarda el token que da el Registry y calcula cuando caduca
+def guardar_token(datos):
+    global token, token_hasta, renovar_desde
+    token = datos["token"]
+    token_hasta = time.time() + datos["valido_s"]
+    renovar_desde = time.time() + 0.8 * datos["valido_s"]
+
+
+def pedir_token():
+    try:
+        r = registry("POST", f"/{WATERSTATION_ID}/token")
+
+    except requests.exceptions.RequestException:
+        avisar(NO_REGISTRY)
+        return False
+
+    if r.status_code != 201:
+        print(f"El Registry no da token ({r.status_code}): {r.text[:80]}")
+        return False
+
+    guardar_token(r.json())
+    return True
+
+
 # Dar de alta a la estacion en el Registry
 def alta():
     global credencial
@@ -76,11 +132,13 @@ def alta():
     try:
         r = registry("POST", "", {"id": WATERSTATION_ID, "ubicacion": UBICACION})
 
-    except requests.exceptions.RequestException as e:
-        return f"No se pudo contactar con el Registry: {e}"
+    except requests.exceptions.RequestException:
+        avisar(NO_REGISTRY)
+        return NO_REGISTRY
 
     if r.status_code == 201:
         credencial = r.json()["credencial"]
+        guardar_token(r.json())  # Cuando damos de alta traemos el primer token
         with open(fichero_cred(), "w") as f:
             json.dump({"credencial": credencial}, f)
 
@@ -88,7 +146,7 @@ def alta():
         return "Alta correcta: se ha guardado la credencial. Pulsa 'autenticar'"
 
     if r.status_code == 409 and credencial:
-        return "Ya se habia dado de alta la estacion " + cambiar_ubicacion(UBICACION)
+        return "Ya se habia dado de alta la estacion. " + cambiar_ubicacion(UBICACION)
 
     if r.status_code == 409:
         return f"{WATERSTATION_ID} ya existe pero no tenemos su credencial: usa otro id"
@@ -100,14 +158,22 @@ def alta():
 def cambiar_ubicacion(nueva):
     global UBICACION
 
+    nueva = nueva.strip().replace("#", " ")  # Hay que tener en cuenta que separa campos
+
     try:
         r = registry("PUT", f"/{WATERSTATION_ID}", {"ubicacion": nueva})
 
-    except requests.exceptions.RequestException as e:
-        return f"No se pudo contactar con el Registry: {e}"
+    except requests.exceptions.RequestException:
+        avisar(NO_REGISTRY)
+        return NO_REGISTRY
 
     if r.status_code == 200:
         UBICACION = nueva
+
+        # Si esta autentificada, la central lee la nueva ubi del registry
+        if clave:
+            enviar_central(f"UBICACION#{WATERSTATION_ID}")
+
         return f"Ubicacion cambiada a {nueva}"
 
     return f"Cambio de ubi rechazado: {r.status_code} {r.json().get('error', r.text)}"
@@ -115,17 +181,19 @@ def cambiar_ubicacion(nueva):
 
 # Dar de baja la estacion en el Registry (Tambien borra la credencial guardada)
 def baja():
-    global credencial, clave
+    global credencial, clave, token
 
     try:
         r = registry("DELETE", f"/{WATERSTATION_ID}")
 
-    except requests.exceptions.RequestException as e:
-        return f"No se ha podido contactar con el Registry: {e}"
+    except requests.exceptions.RequestException:
+        avisar(NO_REGISTRY)
+        return NO_REGISTRY
 
     if r.status_code in (200, 204):
         credencial = None
         clave = None
+        token = None
         if os.path.exists(fichero_cred()):
             os.remove(fichero_cred())
         return "Baja correcta: se ha borrado la credencial"
@@ -133,46 +201,95 @@ def baja():
     return f"Baja rechazada: {r.status_code} {r.json().get('error', r.text)}"
 
 
-# AAbre la conexion con la central, se registra y autentica.
-def conectar_central():
-    global central_socket
+# Autentificarse con la central, si todo va bien contesta OK y la clave
+def autentificar(reintento=True):
+    global central_socket, clave, clave_buena, no_renovar
 
-    while True:
-        try:
-            central_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            central_socket.settimeout(TIMEOUT_CENTRAL)
-            central_socket.connect(ADDR_CENTARLITA)
-            print(f"Establecida conexion con {ADDR_CENTARLITA}")
+    if not credencial:
+        return "Primero hay que darse de alta en el Registry"
 
-            # Se registra, se da alya la estacion con su debida ubicacion
-            regmeg = f"REGISTRAR#{WATERSTATION_ID}#{UBICACION}"
-            print("Envio a la Central: ", regmeg)
-            send_message(central_socket, regmeg)
-            print(f"Respuesta: {recv_message(central_socket)}")
+    if (not token or time.time() > token_hasta - 30) and not pedir_token():
+        return "El Registry no da token: no se puede autenticar"
 
-            # Se identifica ya como registrada, siempre se lee la respuesta, asi no se desordena el socket
-            auth_msg = f"AUTENTICAR#{WATERSTATION_ID}"
-            print("Envio a la Central: ", auth_msg)
-            send_message(central_socket, auth_msg)
-            respuesta = recv_message(central_socket)
-            print(f"Respuesta: {respuesta}")
+    try:
+        crudo = socket.create_connection(ADDR_CENTARLITA, timeout=TIMEOUT_CENTRAL)
+        s = CTX.wrap_socket(crudo)  # Se comprueba el certificado
+        s.settimeout(TIMEOUT_CENTRAL)
+        send_message(s, f"AUTENTICAR#{WATERSTATION_ID}#{token}")
+        respuesta = recv_message(s)
 
-            # Si no contesta KO, significa que la cosa ha ido bien
-            if "KO" not in respuesta:
-                # Si la estacion estyaba averiada antes de recorectar, se lo recordamos a la central para QUe no la crea sana
-                if en_fuga:
-                    send_message(central_socket, f"FUGA#{WATERSTATION_ID}")
-                    recv_message(central_socket)
+    except Exception as e:
+        avisar("Imposible conectar con WM_Central")
+        return f"Imposible conectar con la Central: {e}"
 
-                return
-            # Si ha contestado KO, cerramos y se vuelve a intentar
-            central_socket.close()
+    if respuesta == "KO#TOKEN_CADUCADO" and reintento:
+        s.close()
+        print("La Central ha comunicado que el token ha caducado: pide otro")
+        if not pedir_token():
+            return "El Registry no da token: la autentificacion no es posible"
+        return autentificar(reintento=False)
 
-        except (Exception, ConnectionClosed) as e:
-            print(f"Imposible conectar con WM_Central: {e}")
+    if not respuesta.startswith("OK#"):
+        s.close()
+        clave = None
 
-        print(f"Reintentando en {REINTENTO} segundos...")
-        time.sleep(REINTENTO)
+        if "ya conectada" in respuesta or "otra estacion" in respuesta:
+            return f"La central ya tiene otra {WATERSTATION_ID} conectada (¿esta lanzada en otro ordenador?)"
+
+        return f"Autentificacion DENEGADA por la central ({respuesta}): ¿Esta dada de alta en el registry?"
+
+    clave = respuesta[3:]  # Despues del OK esta la clave
+    clave_buena = None
+    no_renovar = False
+    central_socket = s
+    avisar("")
+    print("Autentificada: clave recibida")
+
+    # En caso de que este averiada lo recordamos
+    if en_fuga:
+        threading.Thread(target=fuga_inicial, daemon=True).start()
+
+    return "Autentificada en la central: Se ha recibido la clave"
+
+
+# Avisa de la averia al autenticarse
+def fuga_inicial():
+    with candado:
+        hablar_central(f"FUGA#{WATERSTATION_ID}")
+
+
+# Si la central contestada REVOCADA, se queda sin clave y sin servicio hasta nueva autentificacion
+def hablar_central(texto):
+    global clave, clave_buena
+
+    send_message(central_socket, "C#" + crypto.cifrar(clave, texto))
+
+    try:
+        respuesta = crypto.descifrar(
+            clave, recv_message(central_socket)[2:]
+        )  # Quita OK
+
+    except crypto.ErrorCifrado:
+        avisar(ILEGIBLE)
+        return None
+
+    if aviso == ILEGIBLE:
+        avisar("")
+
+    if respuesta == "KO#TOKEN_CADUCADO" and not texto.startswith("RENOVAR"):
+        central_socket.close()
+        print(
+            "La Central dice que el token ha caducado y ha cortado: se pedira otro y se volvera a autentificar"
+        )
+        print(autentificar())
+
+    if respuesta == "REVOCADA":
+        clave = None
+        clave_buena = None
+        central_socket.close()
+        print("CLAVE REVOCADA: estacion fuera de servicio. Usa la opcion 'autenticar'")
+
+    return respuesta
 
 
 # Manda un mensaje a la central y devuelve su respuesta. Lo usan el hilo del latido y los hilos de com_engine,
@@ -180,14 +297,18 @@ def conectar_central():
 # Si falla se reconecta con la Central y vuelve a intentarlo.
 def enviar_central(msg):
     with candado:
-        while True:
+        while clave:
             try:
-                send_message(central_socket, msg)
-                return recv_message(central_socket)
+                return hablar_central(msg)
 
             except (Exception, ConnectionClosed) as e:
-                print(f"Imposible conectar con WM_Central: {e}")
-                conectar_central()
+                if aviso != NO_REGISTRY:
+                    avisar("Imposible conectar con WM_Central")
+                    print(f"Imposible conectar con WM_Central: {e}")
+                time.sleep(REINTENTO)
+                print(autentificar())
+
+        return None
 
 
 # Avisaa la Central de que la estacion esta averiada, solo avisa una vez por averia.
@@ -227,17 +348,35 @@ def resuelta(id_ws):
 
 # Un hilo por cada Engine que este conectado. Cada segundo pregunta STATUS y actua segun que respuesta haya
 def com_engine(conn, addr, id_ws):
+    global engines
     print(f"[NUEVA CONEXION ENGINE] {addr} connected.")
+    engines += 1
 
     # Si el engine no conteta a tiempo, recv_message lanza la excepcion y se trata como si fuera una caida
     conn.settimeout(TIMEOUT_ENGINE)
+    enviada = object()
     connected = True
+    aviso_enviado = ""
 
     while connected:
         try:
-            ping_msg = f"STATUS#{id_ws}"
-            send_message(conn, ping_msg)
+            if clave != enviada:  # Clave nueva o que se ha revocado, hay que pasarla
+                actual = clave
+                send_message(conn, f"CLAVE#{actual or ''}")
+                recv_message(conn)
+                enviada = actual
+                continue
 
+            if (
+                aviso != aviso_enviado
+            ):  # El problema con la Central/Registry tambien se ve en el engine
+                actual = aviso
+                send_message(conn, f"AVISO#{actual}")
+                recv_message(conn)
+                aviso_enviado = actual
+                continue
+
+            send_message(conn, f"STATUS#{id_ws}")
             msg = recv_message(conn)
 
             # El Engine dice KO: fuga simuilada. Avisamos a la central.
@@ -260,52 +399,97 @@ def com_engine(conn, addr, id_ws):
             fuga(id_ws)
             connected = False
 
-    print("ADIOS. TE ESPERO EN OTRA OCASION")
+    engines -= 1
     conn.close()
+
+
+# Al 80% de la vida del token se pedira otro al registry y se manda a la central
+def renovar_token(id_ws):
+    global ultimo_intento
+
+    if no_renovar or time.time() < renovar_desde or time.time() - ultimo_intento < 5:
+        return
+    ultimo_intento = time.time()
+
+    if not pedir_token():
+        return
+
+    respuesta = enviar_central(f"RENOVAR#{id_ws}#{token}")
+    print(
+        "Token renovado en la Central"
+        if respuesta == "OK"
+        else f"La central no acepta el token nuevo ({respuesta})"
+    )
+
+
+def dejar_caducar_prueba():
+    global no_renovar
+    no_renovar = True
+
+    return f"PRUEBA: el token ya no se renueva. Caduca en {max(0, int(token_hasta - time.time()))} s y la Central cortara; El monitor se reconectara solo"
+
+
+def cambiar_clave_prueba():
+    global clave, clave_buena
+    with candado:
+        if not clave:
+            return "Sin clave: primero hay que autenticarse"
+
+        if clave_buena:
+            return "La clave ha cambiado"
+
+        clave_buena, clave = clave, crypto.nueva_clave()
+    return "PRUEBA: clave cambiada en la estacion. La central no va a entender sus mensajes"
+
+
+def volver_clave_buena():
+    global clave, clave_buena
+    with candado:
+        if not clave_buena:
+            return "La clave no estaba cambiada"
+
+        clave, clave_buena = clave_buena, None
+        return "Ha vuelto la clave buena, la comunacion se recuperara sola"
 
 
 # El hilo del latido, basicamente, cada segundos manda ping a la central
 def latido(id_ws):
     while True:
         time.sleep(LATIDO)
-        enviar_central(f"PING#{id_ws}")
+        if clave:
+            renovar_token(id_ws)
+            enviar_central(f"PING#{id_ws}")
 
 
 # Menu
 def menu():
-    print("Ordenes: alta | ubicacion <nueva> | baja | estado | salir")
+    op_menu = {
+        "1": alta,
+        "2": baja,
+        "3": pulsar_autentificar,
+        "4": estado_monitor,
+        "6": cambiar_clave_prueba,
+        "7": volver_clave_buena,
+        "8": dejar_caducar_prueba,
+    }
 
     while True:
+        print(
+            "\n 1) alta en Registry 2) baja 3) autenticar en la Central 4) estado 5) cambiar ubicacion"
+            "\n 6) PRUEBA: cambiar la clave solo aqui 7) volver a la clave buena 8) PRUEBA: dejar caducar el token"
+        )
+
         try:
-            p = input(f"{WATERSTATION_ID}>").split(maxsplit=1)
+            opcion = input("WS_M> ").strip()
 
         except EOFError:
             return
 
-        if not p:
-            continue
+        if opcion in op_menu:
+            print(op_menu[opcion]())
 
-        o = p[0].lower()
-
-        if o == "alta":
-            print(alta())
-
-        elif o == "ubicacion" and len(p) == 2:
-            print(cambiar_ubicacion(p[1]))
-
-        elif o == "baja":
-            print(baja())
-
-        elif o == "estado":
-            print(
-                f"Registrada:{'si' if credencial else 'no'} | "
-                f"autenticada:{'si' if clave else 'no'} | ubicacion: {UBICACION}"
-            )
-
-        elif o == "salir":
-            os._exit(
-                0
-            )  # Cerramos el monitor por completo, da iguaL que haya hilos abiertos
+        elif opcion == "5":
+            print(cambiar_ubicacion(input("Nueva ubicacion: ")))
 
 
 # Servidor que espera a los engines, cada conexion nueva se atiende en su propio hilo.
@@ -323,30 +507,99 @@ def start(server_socket, id, addr_escuchar):
         print(f"[CONEXIONES ACTIVAS] {CONEX_ACTIVAS}")
 
 
+def estado_monitor():
+    return {
+        "estacion": WATERSTATION_ID,
+        "ubicacion": UBICACION,
+        "registrada (credencial)": "si" if credencial else "no",
+        "token": f"válido aún {int(token_hasta - time.time())} s"
+        if token and time.time() < token_hasta
+        else "caducado o sin token",
+        "renovación del token": "PRUEBA: no se renueva"
+        if no_renovar
+        else "automática (al 80% de su vida)",
+        "autentificada (clave)": ("CAMBIADA (prueba)" if clave_buena else "si")
+        if clave
+        else "no",
+        "engine": "conectado" if engines else "sin engine",
+        "averia": "si" if en_fuga else "no",
+        "aviso": aviso or "ninguno",
+    }
+
+
+def pulsar_autentificar():
+    cargar_cred()
+    return autentificar()
+
+
 ######################### MAIN ##########################
 
 
-if len(sys.argv) == 6:
+if len(sys.argv) in (6, 7):
     PUERTO_ESCOLTA = int(sys.argv[1])  # Puerto donde se escucha al engine
     IP_CENTRALITA = sys.argv[2]
     PUERTO_CENTRALITA = int(sys.argv[3])
     WATERSTATION_ID = sys.argv[4]
     UBICACION = sys.argv[5]
-
+    URL_REGISTRY = (
+        sys.argv[6] if len(sys.argv) == 7 else "https://localhost:5000"
+    ).rstrip("/")
     ADDR_CENTARLITA = (IP_CENTRALITA, PUERTO_CENTRALITA)
+    CTX = tls.contexto_cliente(CERT)
 
-    # Si ya hay credencial guardada de una ejecucion previa, se lee
-    if os.path.exists(fichero_cred()):
-        with open(fichero_cred(), "r") as f:
-            credencial = json.load(f).get("credencial")
+    if os.environ.get("WM_PANEL"):
+        panel_mini.arrancar(
+            os.environ["WM_PANEL"],
+            f"Monitor {WATERSTATION_ID}",
+            estado_monitor,
+            [
+                panel_mini.Accion("alta", "Alta en el Registry", lambda d: alta()),
+                panel_mini.Accion(
+                    "autenticar",
+                    "Autenticar en la Central",
+                    lambda d: pulsar_autentificar(),
+                ),
+                panel_mini.Accion(
+                    "ubicacion",
+                    "Cambiar ubicación",
+                    lambda d: cambiar_ubicacion(d.get("ubicacion", "")),
+                    [("ubicacion", "Nueva ubicación", "")],
+                ),
+                panel_mini.Accion(
+                    "baja", "Baja en el Registry", lambda d: baja(), peligro=True
+                ),
+                panel_mini.Accion(
+                    "clave_mal",
+                    "PRUEBA: cambiar la clave solo aqui",
+                    lambda d: cambiar_clave_prueba(),
+                    peligro=True,
+                ),
+                panel_mini.Accion(
+                    "clave_bien", "Volver a clave buena", lambda d: volver_clave_buena()
+                ),
+                panel_mini.Accion(
+                    "token_caduca",
+                    "PRUEBA: dejar caducar el token",
+                    lambda d: dejar_caducar_prueba(),
+                    peligro=True,
+                ),
+            ],
+        )
 
-    threading.Thread(target=menu, daemon=True).start()  # Hilo del menu de usuario
+    cargar_cred()
 
-    # Se bloquea hasta conectar con la central
-    conectar_central()
+    if not credencial and os.environ.get("WM_AUTO") == "1":
+        print(alta())
+
+    if credencial:
+        print(autentificar())
+
+    else:
+        print("Sin credencial: usa 'alta' y luego 'autenticar'")
 
     # Arraca el latido en segundo plano
     threading.Thread(target=latido, args=(WATERSTATION_ID,), daemon=True).start()
+    threading.Thread(target=menu, daemon=True).start()  # Hilo del menu de usuario
 
     # Abrir el servidor para el engine, SO_REUSADOR permite relanzar el monitor enseguida
     server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -360,5 +613,5 @@ if len(sys.argv) == 6:
 
 else:
     print(
-        "Uso: python WM_WS_M.py <puerto_escolta> <ip_central> <puerto_central> <id_estacion> <ubicacion>"
+        "Uso: python WM_WS_M.py <puerto_escolta> <ip_central> <puerto_central> <id_estacion> <ubicacion> [url_registry]"
     )

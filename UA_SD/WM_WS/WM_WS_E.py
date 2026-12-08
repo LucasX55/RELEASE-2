@@ -20,11 +20,12 @@ import time
 import os
 import json
 
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from common.protocol import send_message, recv_message, ConnectionClosed
 from common import kafka_utils as k
 from common import panel_mini
-
+from common import crypto
 
 # Si el monitor tarda mas de esto en manda status, se tiene en cuenta que se ha caido
 TIMEOUT_MONITOR = float(os.environ.get("WM_TIMEOUT_MONITOR", 5))
@@ -41,13 +42,22 @@ inicio_riego = 0.0  # momento en el que se abre la valvula
 caudal_riego = 0.0
 litros_riego = 0.0
 monitor_ok = False  # True mientras conteste el monitor
+clave = None  # clave que le pasa al monitor
+parada_clima = None  # helada/lluvia mientras haya alerta de clima
+arranque_pendiente = True  # primer evento al tener clave es el arranque
+aviso = ""  # problema que nos cuenta el monitor
 productor_kafka = None  # Productor de kafka
 
 
 # Manda un evento a la central por el topic de telemetria
 def evento(datos):
+
+    if not clave:
+        print(f"Sin clave: no se puede avisar a la central ({datos.get('tipo')})")
+        return
+
     datos["id_ws"] = ST_ID  # Se agrega el id de la estacion
-    k.enviar(productor_kafka, k.T_TELEMETRIA, datos)
+    k.enviar(productor_kafka, k.T_TELEMETRIA, crypto.sellar(ST_ID, clave, datos))
 
 
 # Cierra la valvula y avisa a la central con un FINALIZADO, si ya estaba cerrada, no hace nada, asi no se mandan duplicados.
@@ -91,16 +101,10 @@ def pedir_manual(segundos=0, caudal=0):
         print("Estacion Averiada: no se puede regar")
         return "Estacion averiada o sin monitor, no se puede regar"
 
-    k.enviar(
-        productor_kafka,
-        k.T_PETICIONES,
-        {
-            "id_operador": "MANUAL",
-            "id_ws": ST_ID,
-            "duracion_s": segundos,
-            "caudal": caudal,
-        },
-    )
+    if not clave:
+        return "Sin clave: la estacion esta fuera de servicio"
+
+    evento({"tipo": "PETICION_MANUAL", "duracion_s": segundos, "caudal": caudal})
     print("Peticion de riego enviada a la central")
     return "Peticion enviada a la Central"
 
@@ -152,10 +156,13 @@ def escuchar_teclado():
 def estado_engine():
     return {
         "estacion": ST_ID,
-        "averia": "SI (KO)" if estado_actual == "KO" else "no (OK)",
-        "valvula": "ABIERTA" if regando else "cerrada",
-        "monitor": "conectado" if monitor_ok else "sin monitor",
-        "caudal L/min": caudal_riego if regando else 0,
+        "averia": "SI (KO)" if estado_actual == "KO" else "no",
+        "clave": "si" if clave else "no",
+        "aviso": aviso or "ninguno",
+        "clima": parada_clima or "favorable",
+        "monitor conectado": "si" if monitor_ok else "no",
+        "regando": "si" if regando else "no",
+        "caudal L/min": caudal_riego if regando else CAUDAL,
         "litros": round(volumen_acumulado, 2),
     }
 
@@ -172,6 +179,40 @@ def boton_parar(d):
     return parar_en_estacion()
 
 
+def cambiar_clave(nueva):
+    global clave, arranque_pendiente
+
+    if nueva is None and regando:
+        cerrar_valvula("CLAVE REVOCADA")  # Sin clave no se podria avisar de nada
+
+    clave = nueva
+
+    if (
+        clave and arranque_pendiente
+    ):  # La primera vez que hay clave se va a mandar arranque
+        arranque_pendiente = False
+
+        evento({"tipo": "ARRANQUE"})
+
+    print(
+        "Clave recibida del monitor"
+        if nueva
+        else "Sin clave: estacion fuera de servicio"
+    )
+
+
+def cambiar_aviso(texto):
+    global aviso
+    if texto == aviso:
+        return
+
+    aviso = texto
+    print(texto or "Comunicacion con WM_Central correcta")
+
+    if "no comprensibles" in texto and regando:
+        cerrar_valvula("CLAVE_ERRONEA")
+
+
 # Conversacion con el monitor, el monitor cada segundo manda STATUS#id y el engina contestara con KO o OK
 # SI el monitor no escribe en TIMEOUT_MONITOR segundos o se cierra la conexion, la estacion se considera averiada, se cierra la valvula y se sale del bucle
 def escuchar_monitor(cliente_socket):
@@ -183,7 +224,15 @@ def escuchar_monitor(cliente_socket):
         try:
             msg = recv_message(cliente_socket)
 
-            if "STATUS" in msg:
+            if msg.startswith("CLAVE#"):
+                cambiar_clave(msg[6:] or None)
+                send_message(cliente_socket, "OK")
+
+            elif msg.startswith("AVISO#"):
+                cambiar_aviso(msg[6:])
+                send_message(cliente_socket, "OK")
+
+            elif "STATUS" in msg:
                 monitor_ok = True
                 send_message(cliente_socket, estado_actual)
 
@@ -229,7 +278,9 @@ def consumidor(st_id):
         duracion_riego, \
         inicio_riego, \
         caudal_riego, \
-        litros_riego
+        litros_riego, \
+        parada_clima
+
     topic_ordenes = k.t_ordenes(st_id)
     k.crear_topics(KAFKA, [topic_ordenes])
 
@@ -242,8 +293,41 @@ def consumidor(st_id):
         if orden is None:
             continue
 
+        try:
+            orden = crypto.abrir(clave, orden)
+
+        except Exception:
+            if clave:
+                print("Mensajes con WM_Central no comprensibles: orden ignorada")
+
+            else:
+                print("Sin clave: orden ignorada")
+
+            continue
+
+        if orden.get("accion") == "PARADA_CLIMA":
+            parada_clima = orden.get("motivo", "CLIMA")
+            print(
+                f"Parada por clima ({parada_clima}): "
+                + ("se termina el riego en curso" if regando else "fuera de servicio")
+            )
+
+        elif orden.get("accion") == "REANUDAR_CLIMA":
+            parada_clima = None
+            print("Clima favorable: la estacion vuelve a estar en servicio")
+
+        elif orden.get("accion") == "INICIAR" and parada_clima:
+            evento(
+                {
+                    "tipo": "FINALIZADO",
+                    "motivo": "CLIMA",
+                    "volumen": 0.0,
+                    "duracion_s": 0,
+                }
+            )
+
         # INICIAR y la estacion esta bien y parada, se abre la valvula y se avisa con INICIADO
-        if orden.get("accion") == "INICIAR" and estado_actual == "OK" and not regando:
+        elif orden.get("accion") == "INICIAR" and estado_actual == "OK" and not regando:
             volumen_acumulado = 0.0
             duracion_riego = int(orden.get("duracion_s", 0))
             caudal_riego = float(orden.get("caudal") or 0) or CAUDAL
@@ -290,7 +374,6 @@ if len(sys.argv) in (6, 7):
     # Avisa a la centaral de que el engine acaba de arrancar, si la central creia que habia un riego en curso,
     # asi se sabev que ese riego ya no sigue
     productor_kafka = k.crear_productor(KAFKA)
-    evento({"tipo": "ARRANQUE"})
 
     # Hilos en segundo plano (daemon): teclado, simulacion del agua y ordenes de la central
     threading.Thread(target=escuchar_teclado, daemon=True).start()
