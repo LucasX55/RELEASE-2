@@ -9,7 +9,8 @@ import threading #para el candado de la conexion
 #########################################################################
 class Database:
     def __init__(self, ruta):
-        self.conn = sqlite3.connect(ruta, check_same_thread=False) #abre el archivo (si no existe lo crea); check_same_thread=False: la usan varios hilos
+        self.conn = sqlite3.connect(ruta, check_same_thread=False, timeout=10) #abre el archivo (si no existe lo crea); check_same_thread=False: la usan varios hilos
+        self.conn.execute("PRAGMA journal_mode=WAL") #el mismo fichero lo usan tambien el Registry y la API (otros procesos); WAL deja leer mientras otro escribe
         self.conn.row_factory = sqlite3.Row #para leer las columnas por nombre: fila["id"]
         self.lock = threading.Lock() #solo un hilo usa la conexion a la vez
         self._crear_tablas() #nada mas abrirla, nos aseguramos de que existen las tablas
@@ -147,6 +148,8 @@ class Database:
     def last_irrigations(self, n=30):
         return self._consultar("SELECT * FROM irrigations ORDER BY id DESC LIMIT ?", (n,))
 
+
+    # ---- claves simetricas (una por estacion) ----
     def clave_de(self, st_id):
         filas = self._consultar("SELECT clave FROM claves_ws WHERE id = ?", (st_id,))
         return filas[0]["clave"] if filas else None
@@ -157,4 +160,11 @@ class Database:
 
     def borrar_clave(self, st_id):
         self._ejecutar("DELETE FROM claves_ws WHERE id = ?", (st_id,))
+
+    def poner_alerta(self, st_id, motivo, ciudad, temp_c):
+        self._ejecutar("INSERT OR REPLACE INTO alertas_clima(id_ws, motivo, ciudad, temp_c) VALUES(?, ?, ?, ?)",
+                       (st_id, motivo, ciudad, temp_c))
+
+    def quitar_alerta(self, st_id):
+        self._ejecutar("DELETE FROM alertas_clima WHERE id_ws = ?", (st_id,))
 
