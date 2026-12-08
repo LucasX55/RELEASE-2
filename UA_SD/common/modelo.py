@@ -9,7 +9,6 @@ FUERA_DE_SERVICIO = "FUERA DE SERVICIO" #naranja: bloqueada por la central
 DESCONECTADA = "DESCONECTADA" #gris: su monitor no esta conectado
 
 
-
 #########################################################################
 # Una estacion tal como la ve la central
 # No guarda el estado directamente: guarda lo que sabe de ella (si su monitor esta
@@ -24,6 +23,9 @@ class Station:
         self.conectada = False #monitor conectado?
         self.fuga = False #Hay fduga?
         self.riego = None #se esta regando?
+        self.sin_clave = False #True si la central le ha borrado la clave
+        self.alerta_clima = None #"HELADA" o "LLUVIA" mientras haya alerta de WM_W
+        self.ilegible = False #True mientras sus mensajes no se puedan descifrar (clave distinta en un extremo)
 
 
     #########################################################################
