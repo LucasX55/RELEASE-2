@@ -20,8 +20,9 @@ SERVIDOR_KAFKA = None #ip:puerto de kafka, se rellena en el main
 productor = None #para enviar mensajes a kafka, se crea en el main
 mensajes = [] #ultimos 10 mensajes, para enseñarlos en los paneles
 
-AYUDA = ("Órdenes: iniciar <id|todas> [segundos] | parar <id|todas> | bloquear <id|todas> | ""activar <id|todas> | alta <operario> [nombre] | altas <numero>") #lo que se enseña cuando no se entiende una orden
-
+AYUDA = ("Órdenes: iniciar <id|todas> [segundos] [caudal] | parar <id|todas> | bloquear <id|todas> | activar <id|todas> | "
+         "alta <operario> [nombre] | altas <numero> | baja <operario> | borrar <estacion>") #lo que se enseña cuando no se entiende una orden
+CAUDAL_MAX = float(os.environ.get("WM_CAUDAL_MAX", 60)) #litros/minuto maximos que se pueden pedir
 
 # Colores de la consola (codigos ANSI): fondo verde, verde parpadeando, rojo, naranja y gris
 COLORES = {DISPONIBLE: "\033[30;42m", REGANDO: "\033[5;30;42m", FUGA: "\033[97;41m", FUERA_DE_SERVICIO: "\033[30;48;5;208m", DESCONECTADA: "\033[30;47m"}
@@ -81,14 +82,14 @@ def log(texto):
     hora = time.strftime("%H:%M:%S")
     print (f"[Central {hora}] {texto}", flush=True)
     mensajes.append(f"[{hora}] {texto}") #lo guardamos para enseñarlo en los paneles
-    if len(mensajes) > 10: #solo nos quedamos con los 10 ultimos
+    if len(mensajes) > 50: #solo nos quedamos con los 10 ultimos
         mensajes.pop(0) #quitamos el mas antiguo
 
 
 #########################################################################
 # Comprueba si la estacion puede entrar
 #########################################################################
-def autenticar(st_id):
+def autenticar(st_id, ip="?"):
     with candado:
         est = estaciones.get(st_id)
         if est is None: #si no esta registrada no la dejamos entrar
@@ -96,8 +97,8 @@ def autenticar(st_id):
             return "KO#estacion no registrada"
 
         if est.conectada: #si ya hay un monitor conectado con ese id, tampoco
-            log(f"Autentificacion denegada: estacion {st_id} ya conectada")
-            return "KO#estacion ya conectada"
+            log(f"{st_id} ya existe y está conectada desde otra máquina: se rechaza la de {ip} (usa otro id)")
+            return "KO#ya hay otra estacion conectada con ese id"
         est.conectada = True #a partir de aqui la estacion esta conectada
         log(f"Estación {st_id} autentificada")
         return "OK"
@@ -195,13 +196,15 @@ def atender_monitor(conn,addr):
                 if st_id is not None: #este monitor ya se habia autenticado
                     respuesta = "KO#ya autentificado"
                 else:
-                    respuesta = autenticar(partes[1])
+                    respuesta = autenticar(partes[1], addr[0])
                     if respuesta == "OK": #si entra, guardamos su id para el resto de mensajes
                         st_id = partes[1]
             elif partes[0] == "FUGA" and st_id and len(partes) >=2: #solo si ya se ha autenticado
                 respuesta = cambiar_fuga(st_id, True) if partes[1] == st_id else "KO#id no coincide" #el id del mensaje tiene que ser el suyo
             elif partes[0] == "RESUELTA" and st_id and len(partes) >=2: #la averia se ha arreglado
                 respuesta = cambiar_fuga(st_id, False) if partes[1] == st_id else "KO#id no coincide"
+            elif partes[0] == "UBICACION" and st_id and len(partes) >= 3 and partes[1] == st_id: #Fase 0: el monitor cambia de sitio sin reiniciarse
+                respuesta = registrar(st_id, partes[2])
             elif partes[0] == "PING" and st_id: #latido: el monitor sigue vivo
                 respuesta = "OK"
             else: #cualquier otra cosa no la entendemos
@@ -249,8 +252,10 @@ def procesar_peticion(p):
             motivo = "la estación no existe"
         elif est.estado() != DISPONIBLE: #solo se riega si esta disponible
             motivo =f"la estación está {est.estado()}"
-        elif duracion < 0:
+        elif duracion < 0 or litros < 0:
             motivo = "duracion no válida"
+        elif caudal < 0 or caudal > CAUDAL_MAX:
+            motivo = f"caudal no válido (entre 1 y {CAUDAL_MAX:g} L/min)"
         else: #todo bien: apuntamos el riego
             est.riego = {"operador": op_id, "duracion_s": duracion, "inicio": time.time(), "caudal": 0.0, "volumen": 0.0, "interrumpido": False}
             db.add_active(st_id, op_id, est.riego["inicio"], duracion) #y lo guardamos en la BD por si se cae la central
@@ -260,8 +265,8 @@ def procesar_peticion(p):
         return
     log(f"AUTORIZADO riego de {op_id} en {st_id}")
     notificar(op_id, st_id, {"estado": "AUTORIZADO"})
-    k.enviar(productor, k.t_ordenes(st_id), {"accion": "INICIAR", "id_operador": op_id, "duracion_s": duracion}) #le decimos al engine de esa estacion que abra la valvula
-
+    k.enviar(productor, k.t_ordenes(st_id), {"accion": "INICIAR", "id_operador": op_id, "duracion_s": duracion,
+                                             "caudal": caudal, "litros": litros}) #le decimos al engine de esa estacion que abra la valvula
 
 #########################################################################
 # Para un riego
@@ -322,6 +327,11 @@ def ejecutar_orden(linea):
         for i in range(1, int(partes[1]) + 1):   # OP1, OP2, ... OPn
             db.add_operator(f"OP{i}", f"Operario {i}")
         log(f"Operarios OP1 a OP{partes[1]} dados de alta")
+    elif orden == "baja" and len(partes) == 2: #Fase 0: quitar un operario
+        db.delete_operator(partes[1])
+        log(f"Operario {partes[1]} dado de baja")
+    elif orden == "borrar" and len(partes) == 2: #Fase 0: quitar una estacion que ya no existe (solo si esta desconectada)
+        borrar_estacion(partes[1])
     elif orden in ("iniciar", "parar", "bloquear", "activar") and len(partes) >= 2: #ordenes que van a una estacion o a todas
         if partes[1].lower() == "todas": #hacemos la lista de estaciones a las que afecta
             with candado:
@@ -342,11 +352,12 @@ def ejecutar_orden(linea):
                 segundos = 0 #sin segundos es sin limite
                 if len(partes) > 2 and partes[2].isdigit():
                     segundos = int(partes[2])
-                procesar_peticion({"id_operador": "CENTRAL", "id_ws": st_id, "duracion_s": segundos})
+                caudal = 0 #sin caudal, el de la estacion
+                if len(partes) > 3:
+                    caudal = float(partes[3].replace(",", "."))
+                procesar_peticion({"id_operador": "CENTRAL", "id_ws": st_id, "duracion_s": segundos, "caudal": caudal})
     else: #orden que no entendemos: enseñamos la ayuda
         log(AYUDA)
-
-
 
 #########################################################################
 # Hilo que lee las peticiones de riego de kafka
