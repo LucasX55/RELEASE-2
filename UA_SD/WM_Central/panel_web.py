@@ -26,6 +26,8 @@ PAGINA = """<!doctype html>
   .FUGA { background: #e53935; color: white; }
   .FUERA { background: #fb8c00; }
   .DESCONECTADA { background: #9e9e9e; color: #fff; }
+  .SIN { background: #8e24aa; color: #fff; } .CLIMA { background: #1e88e5; color: #fff; }
+  .ERROR { background: #6d4c41; color: #fff; }
   @keyframes parpadeo { 50% { opacity: 0.35; } }
   button { padding: 5px 10px; border: 0; border-radius: 5px; background: #1f6feb; color: #fff; cursor: pointer; margin: 1px; }
   button.gris { background: #6b7280; } button.rojo { background: #c62828; } button.naranja { background: #ef6c00; }
@@ -50,7 +52,7 @@ PAGINA = """<!doctype html>
     <button onclick="todas('activar')">Activar todas</button>
   </div>
   <table>
-    <thead><tr><th>ID</th><th>Ubicación</th><th>Estado</th><th>L/min</th><th>Litros</th><th>Operario</th><th>Acciones</th></tr></thead>
+    <thead><tr><th>ID</th><th>Ubicación</th><th>Estado</th><th>Registro</th><th>Token</th><th>Clave</th><th>Clima</th><th>L/min</th><th>Litros</th><th>Operario</th><th>Acciones</th></tr></thead>
     <tbody id="filas"></tbody>
   </table>
 </div>
@@ -114,11 +116,12 @@ async function refrescar() {
     const id = esc(s.id);
     let acciones = "<button onclick=\\"orden('iniciar " + id + " ' + riego())\\">Regar</button>" + boton("Parar", "parar " + id, "gris");
     acciones += s.estado == "FUERA DE SERVICIO" ? boton("Activar", "activar " + id) : boton("Bloquear", "bloquear " + id, "naranja");
+    if (s.clave) acciones += boton("Restaurar claves", "restaurar " + id, "rojo");
     if (s.estado == "DESCONECTADA") acciones += boton("Borrar", "borrar " + id, "rojo");
     html += "<tr><td>" + id + "</td><td>" + esc(s.ubicacion) + "</td><td class='" + clase + "'>" + NOMBRES[s.estado] +
             "</td><td>" + s.caudal + "</td><td>" + s.volumen + "</td><td>" + esc(s.operario) + "</td><td>" + acciones + "</td></tr>";
   }
-  document.getElementById("filas").innerHTML = html || "<tr><td colspan=7><i>Aún no hay estaciones</i></td></tr>";
+  document.getElementById("filas").innerHTML = html || "<tr><td colspan=11><i>Aún no hay estaciones</i></td></tr>";
   document.getElementById("operarios").innerHTML = datos.operarios.map(o =>
     "<tr><td>" + esc(o.id) + "</td><td>" + esc(o.nombre) + "</td><td>" + esc(o.regando) + "</td><td>" + boton("Dar de baja", "baja " + esc(o.id), "rojo") + "</td></tr>").join("")
     || "<tr><td colspan=4><i>Ninguno dado de alta</i></td></tr>";
