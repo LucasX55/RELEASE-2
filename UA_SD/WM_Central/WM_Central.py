@@ -203,31 +203,33 @@ def enviar_cifrado(conn, st_id, clave, texto):
 #########################################################################
 # Marca la estacion como desconectada cuando se cae su monitor
 #########################################################################
-def desconectar(st_id):
+def desconectar(st_id, ip="-"):
     if st_id is None: #el monitor se fue antes de autenticarse, no hay nada que hacer
         return
     with candado:
-        est = estaciones.get(st_id)    
+        est = estaciones.get(st_id)
         if est is None:
             return
         est.conectada = False #pasa a gris
     log(f"Estacion {st_id} desconectada")
+    auditar("ESTACION_CAIDA", st_id, ip)
     interrumpir(st_id, "DESCONECTADA") #fuera del candado porque interrumpir tambien lo coge
-
 
 #########################################################################
 # Pone o quita la fuga de una estacion
 #########################################################################
-def cambiar_fuga(st_id, hay_fuga):
+def cambiar_fuga(st_id, hay_fuga, ip="-"):
     with candado:
         est = estaciones.get(st_id)
         est.fuga = hay_fuga
         estado = est.estado() #calculamos el estado dentro del candado y lo usamos fuera
     if hay_fuga: #ya fuera del candado: si interrumpir se llamara dentro, se quedaria bloqueado para siempre
         log(f"FUGA/averia en estacion {st_id}. Estado {estado}")
+        auditar("FUGA", st_id, ip)
         interrumpir(st_id, "FUGA") #si estaba regando, el riego se corta en el momento
     else:
         log(f"Averia resuelta en estacion {st_id}. Estado {estado}")
+        auditar("FUGA_RESUELTA", st_id, ip)
     return "OK"
 
 
