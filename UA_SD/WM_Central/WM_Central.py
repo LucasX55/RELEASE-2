@@ -8,7 +8,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')) #para que python encuentre la carpeta common, que esta un nivel arriba
 from common.protocol import recv_message, send_message, ConnectionClosed
 from common.database import Database
-from common.modelo import Station, DISPONIBLE, REGANDO, FUGA, FUERA_DE_SERVICIO, DESCONECTADA
+from common.modelo import Station, DISPONIBLE, REGANDO, FUGA, FUERA_DE_SERVICIO, DESCONECTADA, SIN_CLAVE, CLIMA, ERROR_CLAVE
 from common import kafka_utils as k
 from common import crypto, tls, registro #cifrado Fernet (AES + HMAC), canal TLS y la tabla del Registry
 from common.audit import auditar #log de auditoria (una linea JSON por evento)
@@ -38,7 +38,8 @@ COLORES = {DISPONIBLE: "\033[30;42m", REGANDO: "\033[5;30;42m", FUGA: "\033[97;4
 RESET = "\033[0m" #quita el color
 
 
-NOMBRES = {DISPONIBLE: "Available", REGANDO: "Watering", FUGA: "Leak", FUERA_DE_SERVICIO: "Out of Service", DESCONECTADA: "Disconnected"} #como se llama cada estado en el panel, en ingles como pide la guia
+NOMBRES = {DISPONIBLE: "Available", REGANDO: "Watering", FUGA: "Leak", FUERA_DE_SERVICIO: "Out of Service", DESCONECTADA: "Disconnected",
+           SIN_CLAVE: "Out of Service (key)", CLIMA: "Out of Service (weather)", ERROR_CLAVE: "Out of Service (bad key)"} #como se llama cada estado en el panel, en ingles como pide la guia
 
 #########################################################################
 # Carga de la BD las estaciones y los riegos que estaban a medias
@@ -374,7 +375,7 @@ def parar(st_id, quien):
         notificar(quien, st_id, {"estado": "DENEGADO", "motivo": "ese riego no es tuyo"})
         return
     log(f"{st_id}: {quien} para el riego")
-    k.enviar(productor, k.t_ordenes(st_id), {"accion": "DETENER", "motivo": f"PARADO_POR_{quien}"}) #el engine cierra la valvula y nos manda el FINALIZADO
+    enviar_orden(st_id, {"accion": "DETENER", "motivo": f"PARADO_POR_{quien}"}) #el engine cierra la valvula y nos manda el FINALIZADO
 
 #########################################################################
 # Bloquea (fuera de servicio) o activa una estacion
@@ -393,7 +394,7 @@ def bloquear(st_id, bloqueada):
     else:
         log(f"{st_id} ACTIVADA")
     if bloqueada and regando: #si la bloqueamos mientras riega, el riego se corta
-        k.enviar(productor, k.t_ordenes(st_id), {"accion": "DETENER", "motivo": "BLOQUEADA"})   
+        enviar_orden(st_id, {"accion": "DETENER", "motivo": "BLOQUEADA"})   
 
 
 #########################################################################
@@ -421,6 +422,19 @@ def ejecutar_orden(linea):
         log(f"Operario {partes[1]} dado de baja")
     elif orden == "borrar" and len(partes) == 2: #Fase 0: quitar una estacion que ya no existe (solo si esta desconectada)
         borrar_estacion(partes[1])
+    elif orden == "restaurar" and len(partes) == 2: #borrar la clave de una estacion (la deja fuera de servicio)
+        restaurar_clave(partes[1], "CENTRAL")
+    elif orden == "alerta" and len(partes) >= 3: #la usa API_Central: alerta ST1 HELADA [temperatura] [ciudad]
+        resto, temp = partes[3:], None
+        if resto and resto[0].lstrip("-").replace(".", "", 1).isdigit(): #si lo siguiente es un numero, es la temperatura
+            temp, resto = float(resto[0]), resto[1:]
+        alerta_clima(partes[1], partes[2].upper(), temp, " ".join(resto) or None)
+    elif orden == "cancelar" and len(partes) == 2: #la usa API_Central: cancelar ST1
+        cancelar_alerta(partes[1])
+    elif orden == "clima_error": #la usa API_Central: WM_W no llega a OpenWeather
+        cambiar_aviso_clima(" ".join(partes[1:]) or "Imposible acceder al clima. Conexión con OpenWeather no disponible.")
+    elif orden == "clima_ok": #la usa API_Central: OpenWeather vuelve a contestar
+        cambiar_aviso_clima("")
     elif orden in ("iniciar", "parar", "bloquear", "activar") and len(partes) >= 2: #ordenes que van a una estacion o a todas
         if partes[1].lower() == "todas": #hacemos la lista de estaciones a las que afecta
             with candado:
@@ -461,6 +475,74 @@ def enviar_orden(st_id, datos):
         return False
     k.enviar(productor, k.t_ordenes(st_id), crypto.sellar(st_id, clave, datos))
     return True
+
+
+#########################################################################
+#restaurar claves (revocar). Se borra la clave de la estacion y queda fuera de servicio
+# hasta que su monitor se vuelva a autenticar (opcion de su menu) y reciba una nueva.
+# Si estaba regando: se le manda parar (con la clave vieja, la ultima vez que se usa) y el riego
+# se cierra aqui, porque el FINALIZADO del engine ya no se podra descifrar
+#########################################################################
+def restaurar_clave(st_id, origen="CENTRAL", ip="-"):
+    with candado:
+        est = estaciones.get(st_id)
+        if est is None:
+            log(f"No existe la estación {st_id}")
+            return
+        est.sin_clave = True #a partir de aqui: SIN CLAVE (fuera de servicio) y al siguiente mensaje del monitor, REVOCADA
+        riego = est.riego
+    if riego:
+        enviar_orden(st_id, {"accion": "DETENER", "motivo": "CLAVE_REVOCADA"})
+        finalizar_riego(st_id, "CLAVE_REVOCADA", round(riego["volumen"], 2), round(time.time() - riego["inicio"], 1))
+    db.borrar_clave(st_id)
+    log(f"{st_id}: clave REVOCADA ({origen}). Queda fuera de servicio hasta que se vuelva a autenticar")
+    auditar("CLAVE_REVOCADA", origen, ip, id_ws=st_id)
+
+
+#########################################################################
+#alertas de clima. Las pide API_Central (cuando WM_W la avisa) con una orden de texto
+# a /orden del panel, igual que un boton: "alerta ST1 HELADA -3.5 Yakutsk" o "cancelar ST1"
+# Con alerta, si la estacion esta regando el riego acaba normal y despues pasa a FUERA DE SERVICIO (CLIMA ADVERSO)
+#########################################################################
+def alerta_clima(st_id, motivo, temp_c=None, ciudad=None):
+    with candado:
+        est = estaciones.get(st_id)
+        if est is None:
+            log(f"Alerta de clima para {st_id}, que no existe")
+            return
+        est.alerta_clima = motivo #si esta regando, sigue REGANDO; al terminar pasa a FUERA DE SERVICIO (CLIMA ADVERSO)
+    db.poner_alerta(st_id, motivo, ciudad, temp_c) #en la BD, para que sobreviva a un reinicio
+    enviar_orden(st_id, {"accion": "PARADA_CLIMA", "motivo": motivo})
+    log(f"ALERTA de clima en {st_id} ({ciudad}): {motivo}, {temp_c} ºC")
+    auditar("ALERTA_CLIMA", "WM_W", "-", id_ws=st_id, motivo=motivo, ciudad=ciudad, temp_c=temp_c)
+
+
+def cancelar_alerta(st_id):
+    with candado:
+        est = estaciones.get(st_id)
+        if est is None or est.alerta_clima is None: #no tenia alerta: no hay nada que cancelar (la API puede pedirlo dos veces)
+            return
+        est.alerta_clima = None
+    db.quitar_alerta(st_id)
+    enviar_orden(st_id, {"accion": "REANUDAR_CLIMA"})
+    log(f"Alerta de clima cancelada en {st_id}")
+    auditar("ALERTA_CANCELADA", "WM_W", "-", id_ws=st_id)
+
+
+#########################################################################
+#WM_W avisa (por API_Central) de si puede consultar OpenWeather. Solo se escribe cuando cambia
+#########################################################################
+def cambiar_aviso_clima(texto):
+    global aviso_clima
+    if texto == aviso_clima:
+        return
+    aviso_clima = texto
+    if texto:
+        log(texto)
+        auditar("CLIMA_NO_DISPONIBLE", "WM_W", "-", error=texto)
+    else:
+        log("Conexión con OpenWeather restablecida: WM_W vuelve a consultar el clima")
+        auditar("CLIMA_DISPONIBLE", "WM_W", "-")
 
 
 #########################################################################
@@ -577,6 +659,10 @@ def escuchar_eventos():
         marcar_legible(st_id) #si estaba en ERROR DE CLAVE y esto se ha abierto, ya coinciden
         datos["id_ws"] = st_id #el id bueno es el del sobre (el que se ha usado para descifrar)
         try:
+            if datos.get("tipo") == "PETICION_MANUAL": #el riego manual del engine (tecla R) ahora llega cifrado por aqui
+                procesar_peticion({"id_operador": "MANUAL", "id_ws": st_id, "duracion_s": datos.get("duracion_s", 0),
+                                   "caudal": datos.get("caudal", 0)})
+            else:
                 procesar_evento(datos)
         except Exception as e:
             log(f"Evento no válido {datos}: {e}")
@@ -592,7 +678,7 @@ def notificar(op_id, st_id, datos):
 
     if op_id == "MANUAL": #riegos pedidos desde el propio engine
         if datos["estado"]== "DENEGADO": #solo le avisamos si se lo denegamos, por su topic de ordenes
-            k.enviar(productor, k.t_ordenes(st_id), {"accion": "DENEGADO", "motivo": datos["motivo"]})
+            enviar_orden(st_id, {"accion": "DENEGADO", "motivo": datos["motivo"]})
         return
     k.enviar(productor, k.t_respuestas(op_id), datos) #a un operario, por su topic de respuestas
 
@@ -611,7 +697,7 @@ def interrumpir(st_id, motivo):
         est.riego["interrumpido"] = True #lo marcamos para no avisar dos veces
         riego = est.riego
     log (f"{st_id} : riego interrumpido ({motivo}). Llevaba {round(riego['volumen'],2)} L")
-    k.enviar(productor, k.t_ordenes(st_id), {"accion": "DETENER", "motivo": motivo}) #le decimos al engine que cierre
+    enviar_orden(st_id, {"accion": "DETENER", "motivo": motivo}) #le decimos al engine que cierre
     notificar(riego["operador"], st_id, {"estado": "INTERRUMPIDO", "motivo": motivo, "volumen": round(riego["volumen"],2)}) #el riego no se cierra aqui: se cierra cuando llegue el FINALIZADO del engine
 
 
@@ -624,7 +710,8 @@ def foto():
         for st_id in sorted(estaciones.keys(), key=orden_natural): #en orden: ST1, ST2...
             est = estaciones[st_id]
             fila = {"id": est.id, "ubicacion": est.ubicacion, "estado": est.estado(), #por defecto sin caudal ni litros
-                    "caudal": 0.0, "volumen": 0.0, "operario": ""}
+                    "caudal": 0.0, "volumen": 0.0, "operario": "", "activa": est.conectada,
+                    "clave": not est.sin_clave and est.conectada, "alerta": est.alerta_clima or ""}
             if est.riego: #si esta regando, rellenamos los datos del riego
                 fila["caudal"] = est.riego["caudal"]
                 fila["volumen"] = round(est.riego["volumen"], 2)
