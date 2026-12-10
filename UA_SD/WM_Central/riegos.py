@@ -139,6 +139,7 @@ def procesar_evento(e):
 
     if tipo == "INICIADO": #el engine ya ha abierto la valvula
         log(f"{st_id}: electroválvula abierta, riego en marcha ({op_id})")
+        auditar("RIEGO_INICIADO", op_id, "-", id_ws=st_id)
         notificar(op_id, st_id, {"estado": "INICIADO"})
     elif tipo == "TELEMETRIA": #cada segundo le contamos al operario cuanto lleva
         notificar(op_id, st_id, {"estado": "REGANDO", "caudal": e.get("caudal"), "volumen": e.get("volumen")})
@@ -161,6 +162,7 @@ def finalizar_riego(st_id, motivo, volumen, duracion):
     db.delete_active(st_id) #ya no esta en curso
     db.add_irrigation(st_id, riego["operador"], duracion, volumen, motivo) #lo apuntamos en el historico
     log(f"{st_id}: riego terminado ({motivo}). {volumen} L en {duracion} s")
+    auditar("RIEGO_FINALIZADO", riego["operador"], "-", id_ws=st_id, motivo=motivo, litros=volumen, segundos=duracion)
     notificar(riego["operador"], st_id, {"estado": "FINALIZADO", "motivo": motivo, "volumen_total": volumen, "duracion_s": duracion}) #el resumen final, con litros y duracion
 
 
@@ -194,6 +196,7 @@ def escuchar_eventos():
                 procesar_evento(datos)
         except Exception as e:
             log(f"Evento no válido {datos}: {e}")
+            auditar("ERROR", "CENTRAL","-", donde="eventos", error=str(e))
 
 
 #########################################################################

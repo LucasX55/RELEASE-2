@@ -26,6 +26,7 @@ def bloquear(st_id, bloqueada):
         est.bloqueada = bloqueada #True: fuera de servicio, False: vuelve a estar disponible
         regando = est.riego is not None #miramos si estaba regando antes de soltar el candado
     db.set_blocked(st_id, bloqueada) #lo guardamos para que siga igual si se reinicia la central
+    auditar("BLOQUEO" if bloqueada else "DESBLOQUEO", "CENTRAL", "-", id_ws=st_id)
     if bloqueada:
         log(f"{st_id} BLOQUEADA (fuera de servicio)")
     else:
