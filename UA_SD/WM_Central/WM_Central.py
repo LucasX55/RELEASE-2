@@ -3,8 +3,8 @@
 # Este fichero solo arranca todo. El resto está repartido por temas:
 #   estado.py     lo que comparten todos: estaciones, candado, BD, mensajes y la foto de las estaciones
 #   monitores.py  los sockets con los monitores: TLS, autenticación con token, mensajes cifrados
-#   riegos.py     Kafka: peticiones de riego, eventos de los engines y órdenes cifradas
-#   ordenes.py    las órdenes de la consola y del panel web (iniciar, bloquear, restaurar...)
+#   peticiones.py Kafka con los FO: peticiones de riego y respuestas a los operarios
+#   engines.py    Kafka con los engines: órdenes cifradas y eventos del riego (inicio, litros, fin)#   ordenes.py    las órdenes de la consola y del panel web (iniciar, bloquear, restaurar...)
 #   clima.py      las alertas de clima que llegan de WM_W (por API_Central)
 #   paneles.py    el panel de la consola, los datos del panel web y el estado que se manda a los FO
 #########################################################################
@@ -21,8 +21,7 @@ from common import tls, registro
 import panel_web
 
 from estado import CERT, CLAVE_TLS, log, cargar_estaciones
-import estado, monitores, ordenes, paneles, riegos #los otros módulos de la Central (se llaman como modulo.funcion)
-
+import engines, estado, monitores, ordenes, paneles, peticiones #los otros módulos de la Central 
 #########################################################################
 # Principal
 # Lee los argumentos, carga la BD, crea los topics de kafka, arranca un hilo para
@@ -48,8 +47,8 @@ def main ():
 
     estado.productor = k.crear_productor(estado.SERVIDOR_KAFKA)
 
-    threading.Thread(target=riegos.escuchar_peticiones, daemon=True).start() #cada cosa en su hilo para que funcionen a la vez
-    threading.Thread(target=riegos.escuchar_eventos, daemon=True).start()
+    threading.Thread(target=peticiones.escuchar_peticiones, daemon=True).start() #cada cosa en su hilo para que funcionen a la vez
+    threading.Thread(target=engines.escuchar_eventos, daemon=True).start()
     threading.Thread(target=paneles.bucle_estado, daemon=True).start()
     log(f"Panel web en http://localhost:{puerto_web}")
     threading.Thread(target=panel_web.arrancar, args=(puerto_web, paneles.datos_panel, ordenes.ejecutar_orden), daemon=True).start() #al panel le pasamos las funciones (sin parentesis)

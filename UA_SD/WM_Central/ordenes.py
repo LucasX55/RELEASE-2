@@ -8,7 +8,7 @@ import time
 from common.audit import auditar
 
 from estado import db, estaciones, candado, log, orden_natural
-import clima, riegos #los otros módulos de la Central (se llaman como modulo.funcion)
+import clima, engines, peticiones #los otros módulos de la Central (se llaman como modulo.funcion)
 
 AYUDA = ("Órdenes: iniciar <id|todas> [segundos] [caudal] | parar <id|todas> | bloquear <id|todas> | activar <id|todas> | "
          "alta <operario> [nombre] | altas <numero> | baja <operario> | borrar <estacion>") #lo que se enseña cuando no se entiende una orden
@@ -32,7 +32,7 @@ def bloquear(st_id, bloqueada):
     else:
         log(f"{st_id} ACTIVADA")
     if bloqueada and regando: #si la bloqueamos mientras riega, el riego se corta
-        riegos.enviar_orden(st_id, {"accion": "DETENER", "motivo": "BLOQUEADA"})   
+        engines.enviar_orden(st_id, {"accion": "DETENER", "motivo": "BLOQUEADA"})   
 
 
 #########################################################################
@@ -88,7 +88,7 @@ def ejecutar_orden(linea):
             elif orden == "activar":
                 bloquear(st_id, False)
             elif orden == "parar":
-                riegos.parar(st_id, "CENTRAL")
+                peticiones.parar(st_id, "CENTRAL")
             else: #iniciar: se hace como una peticion mas, con operario CENTRAL
                 segundos = 0 #sin segundos es sin limite
                 if len(partes) > 2 and partes[2].isdigit():
@@ -96,7 +96,7 @@ def ejecutar_orden(linea):
                 caudal = 0 #sin caudal, el de la estacion
                 if len(partes) > 3:
                     caudal = float(partes[3].replace(",", "."))
-                riegos.procesar_peticion({"id_operador": "CENTRAL", "id_ws": st_id, "duracion_s": segundos, "caudal": caudal})
+                peticiones.procesar_peticion({"id_operador": "CENTRAL", "id_ws": st_id, "duracion_s": segundos, "caudal": caudal})
     else: #orden que no entendemos: enseñamos la ayuda
         log(AYUDA)
 
@@ -116,8 +116,8 @@ def restaurar_clave(st_id, origen="CENTRAL", ip="-"):
         est.sin_clave = True #a partir de aqui: SIN CLAVE (fuera de servicio) y al siguiente mensaje del monitor, REVOCADA
         riego = est.riego
     if riego:
-        riegos.enviar_orden(st_id, {"accion": "DETENER", "motivo": "CLAVE_REVOCADA"})
-        riegos.finalizar_riego(st_id, "CLAVE_REVOCADA", round(riego["volumen"], 2), round(time.time() - riego["inicio"], 1))
+        engines.enviar_orden(st_id, {"accion": "DETENER", "motivo": "CLAVE_REVOCADA"})
+        engines.finalizar_riego(st_id, "CLAVE_REVOCADA", round(riego["volumen"], 2), round(time.time() - riego["inicio"], 1))
     db.borrar_clave(st_id)
     log(f"{st_id}: clave REVOCADA ({origen}). Queda fuera de servicio hasta que se vuelva a autenticar")
     auditar("CLAVE_REVOCADA", origen, ip, id_ws=st_id)

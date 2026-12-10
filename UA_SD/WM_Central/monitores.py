@@ -14,7 +14,7 @@ from common import crypto, registro
 from common.audit import auditar
 
 from estado import db, TIMEOUT_MONITOR, estaciones, candado, log
-import estado, riegos #los otros módulos de la Central (se llaman como modulo.funcion)
+import estado, engines #los otros módulos de la Central (se llaman como modulo.funcion)
 
 #########################################################################
 # Registra una estacion nueva o cambia su ubicacion si ya existia
@@ -124,7 +124,7 @@ def marcar_ilegible(st_id, ip, por):
     log(f"Imposible conectar con WS {st_id}. Mensajes no comprensibles ({por}): la clave no coincide")
     auditar("MENSAJE_ILEGIBLE", st_id, ip, via=por)
     if riego:
-        riegos.finalizar_riego(st_id, "CLAVE_ERRONEA", round(riego["volumen"], 2), round(time.time() - riego["inicio"], 1))
+        engines.finalizar_riego(st_id, "CLAVE_ERRONEA", round(riego["volumen"], 2), round(time.time() - riego["inicio"], 1))
 
 
 def marcar_legible(st_id):
@@ -154,7 +154,7 @@ def desconectar(st_id, ip="-"):
         est.conectada = False #pasa a gris
     log(f"Estacion {st_id} desconectada")
     auditar("ESTACION_CAIDA", st_id, ip)
-    riegos.interrumpir(st_id, "DESCONECTADA") #fuera del candado porque interrumpir tambien lo coge
+    engines.interrumpir(st_id, "DESCONECTADA") #fuera del candado porque interrumpir tambien lo coge
 
 
 #########################################################################
@@ -168,7 +168,7 @@ def cambiar_fuga(st_id, hay_fuga, ip="-"):
     if hay_fuga: #ya fuera del candado: si interrumpir se llamara dentro, se quedaria bloqueado para siempre
         log(f"FUGA/averia en estacion {st_id}. Estado {estado}")
         auditar("FUGA", st_id, ip)
-        riegos.interrumpir(st_id, "FUGA") #si estaba regando, el riego se corta en el momento
+        engines.interrumpir(st_id, "FUGA") #si estaba regando, el riego se corta en el momento
     else:
         log(f"Averia resuelta en estacion {st_id}. Estado {estado}")
         auditar("FUGA_RESUELTA", st_id, ip)
@@ -223,7 +223,7 @@ def atender_monitor(conn,addr):
                 log(f"{st_id}: su token ha CADUCADO estando conectada. Se corta para que se vuelva a autenticar con uno nuevo")
                 auditar("TOKEN_CADUCADO", st_id, ip)
                 enviar_cifrado(conn, st_id, clave, "KO#TOKEN_CADUCADO")
-                riegos.interrumpir(st_id, "TOKEN_CADUCADO") #si regaba, se corta con este motivo (no con DESCONECTADA)
+                engines.interrumpir(st_id, "TOKEN_CADUCADO") #si regaba, se corta con este motivo (no con DESCONECTADA)
                 break
             elif partes[0] == "FUGA":
                 respuesta = cambiar_fuga(st_id, True, ip)

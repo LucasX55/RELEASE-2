@@ -6,7 +6,7 @@
 from common.audit import auditar
 
 from estado import db, estaciones, candado, log
-import estado, riegos #los otros módulos de la Central (se llaman como modulo.funcion)
+import estado, engines #los otros módulos de la Central (se llaman como modulo.funcion)
 
 #########################################################################
 #alertas de clima. Las pide API_Central (cuando WM_W la avisa) con una orden de texto
@@ -21,7 +21,7 @@ def alerta_clima(st_id, motivo, temp_c=None, ciudad=None):
             return
         est.alerta_clima = motivo #si esta regando, sigue REGANDO; al terminar pasa a FUERA DE SERVICIO (CLIMA ADVERSO)
     db.poner_alerta(st_id, motivo, ciudad, temp_c) #en la BD, para que sobreviva a un reinicio
-    riegos.enviar_orden(st_id, {"accion": "PARADA_CLIMA", "motivo": motivo})
+    engines.enviar_orden(st_id, {"accion": "PARADA_CLIMA", "motivo": motivo})
     log(f"ALERTA de clima en {st_id} ({ciudad}): {motivo}, {temp_c} ºC")
     auditar("ALERTA_CLIMA", "WM_W", "-", id_ws=st_id, motivo=motivo, ciudad=ciudad, temp_c=temp_c)
 
@@ -33,7 +33,7 @@ def cancelar_alerta(st_id):
             return
         est.alerta_clima = None
     db.quitar_alerta(st_id)
-    riegos.enviar_orden(st_id, {"accion": "REANUDAR_CLIMA"})
+    engines.enviar_orden(st_id, {"accion": "REANUDAR_CLIMA"})
     log(f"Alerta de clima cancelada en {st_id}")
     auditar("ALERTA_CANCELADA", "WM_W", "-", id_ws=st_id)
 
