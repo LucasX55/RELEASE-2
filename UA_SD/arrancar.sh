@@ -10,7 +10,7 @@ IP=${WM_IP:-3.218.31.175}       # IP de la Central y Kafka (AWS)
 PY=$(command -v python3 || command -v python)
 
 #### 1. Esperar a que se pueda llegar a la Central y a Kafka (si no responden, se queda aqui reintentando)
-for PUERTO in 5050 9092 8080; do
+for PUERTO in 5050 9092 8080 5000 5001; do
   until nc -z -w 3 $IP $PUERTO 2>/dev/null || timeout 3 bash -c "echo > /dev/tcp/$IP/$PUERTO" 2>/dev/null; do
     echo "No llego a $IP:$PUERTO, reintentando... (comprueba la red y que la nube este encendida)"
     sleep 3

@@ -105,3 +105,37 @@ código que íbamos escribiendo, encontrara errores y propusiera correcciones, y
 ### 8. Documentación
 - Actualizar `PROTOCOLO.md` y `Readme.md`, y preparar el guion de la corrección.
 -Ayudar a comentar gran parte de central BD y web por su gran volumen de lineas (pricipalmente lineas auxiliares)
+
+
+
+## Release 2 (seguridad y API REST)
+
+### 9. Planificación y reparto
+- 2026-12-06 · "Qué se puede hacer de la R2 sin esperar a Lucas" → paquete con las tareas de nuestro lado (Registry, Monitor, Engine, FO, WM_Lab) en orden, con el cambio exacto de cada fichero, cómo probarlo y qué pedir a Lucas. En la R1 decidimos quitar el token de las estaciones; en la R2 el enunciado lo pide y se añade.
+- 2026-12-08 · "Contrato de la API_Central: ¿lo hacemos así?" → la IA propuso un contrato de API sin haber visto la que ya tenía la Central. Al ver la de Lucas se retiró y adoptamos la existente (GET libres, escrituras con `X-API-Key`, `/mensajes` con `clima_error`). El único cambio acordado fue que `DELETE /alertas/<id>` devuelve 200 siempre.
+- Varias veces · "Dame la tabla de lo hecho y lo que falta" → tablas con tiempos de lo hecho y pendiente por cada uno, para repartir los días.
+
+### 10. Seguridad: Registry, tokens, TLS y Fernet
+- "Explícame por bloques el Monitor con Registry, token y cifrado" → explicación de cada bloque (alta, credencial, token que caduca, `RENOVAR` al 80 %, `KO#TOKEN_CADUCADO`, `ERROR DE CLAVE`) antes de escribirlo. El código lo escribimos nosotros; la IA lo revisó con correcciones línea a línea.
+- "Fernet o AES-GCM" → Fernet es AES-128-CBC con HMAC-SHA256 y nuestro `common/crypto.py` no admite `aad`. Lo usamos tal cual y lo anotamos como limitación en la memoria.
+- Errores corregidos al revisar el Engine: el `ARRANQUE` quedaba fuera del `if`, un `if` que debía ser `elif`, un `continue` que faltaba y un `ARRANQUE` sobrante en `main`.
+- Para comprobar todo esto sin la Central real, la IA preparó una Central simulada con TLS y Fernet, un Kafka falso y el Registry real (solo para probar; no está en el repositorio).
+
+### 11. WM_W (clima)
+- "Qué falta de WM_W" → rotación de ciudades por el límite de 60 llamadas por minuto, cancelar la alerta si la estación pierde la ciudad, sincronizar las alertas al arrancar, `PUT /openweather` solo cuando cambia, y el panel con `panel_mini`.
+- Errores corregidos al revisar nuestro código: un `return` dentro del `with` en `estado_wmw`; imports que el editor añadió solo (`curses`, `enum.verify`, `socket.timeout`); un `return` con un solo valor donde `consultar` devolvía dos (el diccionario se desempaquetaba en sus claves); el texto de `SIN_CLIMA`; y el programa terminaba en Docker al no tener teclado.
+- La clave de OpenWeather apareció en unas capturas; la regeneramos y solo se pasa por `WM_OWM_KEY`.
+
+### 12. Front en Node
+- "Cómo hacemos el Front" → diseño: servidor Node sin librerías que hace de proxy solo de los GET (sin CORS y sin que la clave llegue al navegador), y página que consulta cada 2 segundos y pasa todo el texto por `esc()`.
+- "Esto dónde va" / errores de PowerShell → ejecutar `node` desde la carpeta del fichero y que Node rechaza el certificado autofirmado hasta usar `NODE_EXTRA_CA_CERTS`.
+- Para probar la página sin la API de Lucas, la IA escribió una API falsa con la forma de las respuestas reales (`mock_api.js`, solo para pruebas, no está en el repositorio). El `server.js` y el `index.html` los escribimos nosotros por bloques; la IA los revisó.
+
+### 13. Despliegue y pruebas
+- Revisión de las ramas de Lucas (`Lucas`, `main`, `Jaime`) → la Central ya traía token y cifrado, pero faltaban la API en `WM_API/`, `WM_W/` y `certs/cert.pem` en el Dockerfile y los servicios del Registry y la API en el compose.
+- `arrancar.sh`: añadir los puertos 5000 y 5001 a la espera.
+- Guía de pruebas de la R2 (token, clave, OpenWeather caído, Registry caído) que ejecutamos nosotros.
+
+### 14. Documentación
+- `PROTOCOLO.md` y `Readme.md` de la R2: la IA propuso el texto y las tablas a partir del código; los revisamos y pegamos nosotros.
+- Memoria: la IA preparó un borrador con la estructura de la memoria de la R1, rellenado a partir del código del repositorio. Las partes que dependen de pruebas reales (resultados y capturas) las rellenamos nosotros.
