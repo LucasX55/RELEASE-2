@@ -105,21 +105,21 @@ function altaOperario() {
 async function refrescar() {
   try {
     datos = await (await fetch("estado")).json();
-    document.getElementById("aviso").textContent = "";
+    document.getElementById("aviso").textContent = datos.clima_error || "";   // si WM_W no llega a OpenWeather, se ve arriba en rojo
   } catch (e) {
     document.getElementById("aviso").textContent = "Imposible conectar con WM_Central";
     return;
   }
   let html = "";
   for (const s of datos.estaciones) {
-    const clase = s.estado == "FUERA DE SERVICIO" ? "FUERA" : s.estado;
+    const clase = s.estado.includes("CLIMA") ? "CLIMA" : s.estado.split(" ")[0]; //el de clima tambien empieza por FUERA, pero va en azul
     const id = esc(s.id);
     let acciones = "<button onclick=\\"orden('iniciar " + id + " ' + riego())\\">Regar</button>" + boton("Parar", "parar " + id, "gris");
     acciones += s.estado == "FUERA DE SERVICIO" ? boton("Activar", "activar " + id) : boton("Bloquear", "bloquear " + id, "naranja");
     if (s.clave) acciones += boton("Restaurar claves", "restaurar " + id, "rojo");
     if (s.estado == "DESCONECTADA") acciones += boton("Borrar", "borrar " + id, "rojo");
     html += "<tr><td>" + id + "</td><td>" + esc(s.ubicacion) + "</td><td class='" + clase + "'>" + NOMBRES[s.estado] +
-            "</td><td>" + s.caudal + "</td><td>" + s.volumen + "</td><td>" + esc(s.operario) + "</td><td>" + acciones + "</td></tr>";
+            "</td><td>" + (s.registrada ? "sí" : "no") + "</td><td>" + esc(s.token) + "</td><td>" + (s.clave ? "sí" : "no") + "</td><td>" + esc(s.alerta) + "</td><td>" + s.caudal + "</td><td>" + s.volumen + "</td><td>" + esc(s.operario) + "</td><td>" + acciones + "</td></tr>";
   }
   document.getElementById("filas").innerHTML = html || "<tr><td colspan=11><i>Aún no hay estaciones</i></td></tr>";
   document.getElementById("operarios").innerHTML = datos.operarios.map(o =>
