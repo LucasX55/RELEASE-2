@@ -11,7 +11,7 @@ from estado import db, estaciones, candado, log, orden_natural
 import clima, engines, peticiones #los otros módulos de la Central (se llaman como modulo.funcion)
 
 AYUDA = ("Órdenes: iniciar <id|todas> [segundos] [caudal] | parar <id|todas> | bloquear <id|todas> | activar <id|todas> | "
-         "alta <operario> [nombre] | altas <numero> | baja <operario> | borrar <estacion>") #lo que se enseña cuando no se entiende una orden
+         "alta <operario> [nombre] | altas <numero> | baja <operario> | borrar <estacion> | restaurar <estacion> | alerta <estacion> <HELADA|LLUVIA> [ºC] [ciudad] | cancelar <estacion>") #lo que se enseña cuando no se entiende una orden
 
 
 #########################################################################
