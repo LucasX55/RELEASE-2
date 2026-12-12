@@ -1,3 +1,29 @@
+"""API_Central: API REST de la Central (HTTPS). La consumen el Front (lecturas) y WM_W (alertas).
+
+Lecturas (GET, libres):
+  /api/v1/estaciones          estado de todas las WS (registro, activa, token, clave, alerta, riego)
+  /api/v1/estaciones/<id>     una WS
+  /api/v1/operarios           operarios dados de alta y en qué estación riegan
+  /api/v1/riegos              riegos en curso
+  /api/v1/historico?n=30      últimos riegos terminados
+  /api/v1/clima               última lectura de WM_W por estación
+  /api/v1/eventos?n=20        últimas líneas de la auditoría
+  /api/v1/mensajes            últimos mensajes de la Central y el error de OpenWeather (si lo hay)
+Escrituras (exigen la cabecera X-API-Key):
+  PUT    /api/v1/clima/<id>          WM_W guarda su lectura
+  PUT    /api/v1/alertas/<id>        WM_W avisa de helada o lluvia   -> orden "alerta ST1 HELADA ..." a la Central
+  DELETE /api/v1/alertas/<id>        WM_W cancela la alerta          -> orden "cancelar ST1"
+  PUT    /api/v1/openweather         WM_W avisa de si OpenWeather contesta -> orden "clima_error ..." o "clima_ok"
+
+Por qué la API no cambia nada directamente: la Central es la UNICA que cambia estados. La API le
+manda la orden a /orden de su panel, igual que un boton (red interna de docker). Si la Central no
+responde, la API contesta 503 y WM_W lo vuelve a intentar en su siguiente vuelta (4 s).
+Las lecturas en vivo se piden al mismo panel (/estado).
+
+Uso:     python WM_API_Central.py <puerto>
+Entorno: WM_API_KEY (obligatoria), WM_CENTRAL_WEB (http://central:8080), WM_DB, WM_AUDITORIA,
+         WM_CERT / WM_CLAVE_TLS (certificado del servidor; sin ellos va en HTTP, solo para pruebas)
+"""
 import hmac
 import json
 import os
@@ -17,6 +43,7 @@ db = Database(os.environ.get("WM_DB", "wm_central.db"))
 
 
 def central():
+    """Estado en vivo de la Central (lo mismo que ve su panel). None si no responde."""
     try:
         with urllib.request.urlopen(CENTRAL_WEB + "/estado", timeout=2) as r:
             return json.load(r)
@@ -31,6 +58,7 @@ def sin_central():
 
 
 def protegido():
+    """Escrituras: exige X-API-Key correcta. compare_digest compara en tiempo constante."""
     if not API_KEY or not hmac.compare_digest(request.headers.get("X-API-Key", ""), API_KEY):
         audit.auditar("API_AUTH_FAIL", "?", request.remote_addr, ruta=request.path, metodo=request.method)
         return jsonify(error="API key no válida"), 401
@@ -39,6 +67,7 @@ def protegido():
 
 
 def orden_central(texto):
+    """Manda una orden de texto a la Central (la misma que un boton de su panel). True si la recibe."""
     try:
         peticion = urllib.request.Request(CENTRAL_WEB + "/orden", data=texto.encode(), method="POST")
         urllib.request.urlopen(peticion, timeout=2).close()
@@ -48,6 +77,7 @@ def orden_central(texto):
 
 
 def existe(id_ws):
+    """True/False si la estación existe; None si la Central no responde."""
     c = central()
     return None if c is None else any(s["id"] == id_ws for s in c["estaciones"])
 
@@ -60,7 +90,7 @@ def numero(texto, defecto, maximo=200):
         return defecto
 
 
-
+# ------------------------------- lecturas -------------------------------
 @app.get("/api/v1/estaciones")
 def estaciones():
     c = central()
@@ -88,8 +118,8 @@ def riegos():
     c = central()
     if not c:
         return sin_central()
-    
-    return jsonify([{"id_ws": s["id"], "id_operador": s["operario"], "caudal": s["caudal"], "volumen": s["volumen"]} for s in c["estaciones"] if s["operario"]])
+    return jsonify([{"id_ws": s["id"], "id_operador": s["operario"], "caudal": s["caudal"], "volumen": s["volumen"]} 
+                    for s in c["estaciones"] if s["operario"]])
 
 
 @app.get("/api/v1/historico")
@@ -113,7 +143,7 @@ def get_mensajes():
     return jsonify(mensajes=c["mensajes"], clima_error=c.get("clima_error", "")) if c else sin_central()
 
 
-
+# ------------------------------- escrituras -------------------------------
 @app.put("/api/v1/clima/<id_ws>")
 def put_clima(id_ws):
     error = protegido()
@@ -121,8 +151,7 @@ def put_clima(id_ws):
         return error
     d = request.get_json(silent=True) or {}
     db.guardar_clima(id_ws, d.get("ciudad"), d.get("temp_c"), d.get("condicion"), d.get("alerta"))
-
-    if d.get("alerta") is False: 
+    if d.get("alerta") is False: #el clima es bueno; si la Central aun tiene alerta en esa WS (WM_W se reinicio y no se acuerda), se cancela
         c = central()
 
         if c and any(s["id"] == id_ws and s["alerta"] for s in c["estaciones"]):
@@ -148,6 +177,7 @@ def put_alerta(id_ws):
         return sin_central()
     
     if not hay:
+        
         return jsonify(error="no existe esa estación"), 404
     
     ciudad = str(d.get("ciudad") or "").replace("\n", " ")
@@ -168,8 +198,7 @@ def del_alerta(id_ws):
 
     if hay is None:
         return sin_central()
-    
-    if not hay: 
+    if not hay: #cancelar algo que ya no existe también es "hecho" (si diera 404, WM_W reintentaría para siempre)
         return jsonify(ok=True, id_ws=id_ws)
     
     if not orden_central(f"cancelar {id_ws}"):
@@ -208,7 +237,7 @@ if __name__ == "__main__":
         print("Falta la variable WM_API_KEY")
 
         sys.exit(1)
-
+        
     cert, clave = os.environ.get("WM_CERT", "certs/cert.pem"), os.environ.get("WM_CLAVE_TLS", "certs/clave.pem")
     tls = (cert, clave) if os.path.exists(cert) and os.path.exists(clave) else None
     print(f"API_Central en {'https' if tls else 'http (SIN TLS: solo para pruebas)'}://0.0.0.0:{sys.argv[1]}")
