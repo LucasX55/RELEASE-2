@@ -168,3 +168,15 @@ class Database:
     def quitar_alerta(self, st_id):
         self._ejecutar("DELETE FROM alertas_clima WHERE id_ws = ?", (st_id,))
 
+    def alertas(self):
+        return {f["id_ws"]: f["motivo"] for f in self._consultar("SELECT id_ws, motivo FROM alertas_clima")}
+
+    def guardar_clima(self, st_id, ciudad, temp_c, condicion, alerta):
+        self._ejecutar("INSERT OR REPLACE INTO clima(id_ws, ciudad, temp_c, condicion, alerta, ts) " "VALUES(?, ?, ?, ?, ?, datetime('now'))",
+                       (st_id, ciudad, temp_c, condicion, int(bool(alerta)))) 
+
+
+    def lista_clima(self):
+        return [dict(f) for f in self._consultar("SELECT * FROM clima ORDER BY length(id_ws), id_ws")]
+        
+
