@@ -12,11 +12,11 @@
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import urllib.request
-import socket
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CARPETA = os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))
@@ -32,16 +32,20 @@ ID_VALIDO = re.compile(r"^[A-Za-z0-9_-]{1,20}$")
 
 # Ip del pc
 def ip_pc():
+    # WM_IP fuerza la IP (por ejemplo si el PC tiene varias redes)
     if os.environ.get("WM_IP"):
         return os.environ["WM_IP"]
 
+    # Socket UDP: connect() no manda nada, solo hace que el sistema elija la interfaz de salida
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
     try:
         s.connect(("8.8.8.8", 80))
+        # La IP local que ha elegido el sistema; esa es la que vera la Central
         return s.getsockname()[0]
 
     except OSError:
+        # Sin red se devuelve la local
         return "127.0.0.1"
 
     finally:
@@ -50,7 +54,9 @@ def ip_pc():
 
 def docker(*args):
     """Ejecuta un comando docker (lista de argumentos, sin shell) y devuelve (ok, texto)."""
+    # Sin shell (lista de argumentos): asi no se puede inyectar nada en el comando
     r = subprocess.run(["docker", *args], capture_output=True, text=True)
+    # Devuelve (True si el codigo de salida es 0, salida+errores)
     return r.returncode == 0, (r.stdout + r.stderr).strip()
 
 
@@ -58,12 +64,15 @@ def docker(*args):
 # Lo que ya hay: contenedores de este PC (por sus etiquetas) y lo que sabe la Central
 #########################################################################
 def contenedores():
+    # Todos los contenedores (-a: tambien los parados) que tengan la etiqueta wm.tipo, cada uno como JSON
     ok, texto = docker(
         "ps", "-a", "--filter", "label=wm.tipo", "--format", "{{json .}}"
     )
     lista = []
+    # Si docker falla (ok=False) no se recorre nada y la lista queda vacia
     for linea in texto.splitlines() if ok else []:
         c = json.loads(linea)
+        # Labels llega como 'a=b,c=d': se parte en pares clave=valor
         etiquetas = dict(
             e.split("=", 1) for e in c.get("Labels", "").split(",") if "=" in e
         )
@@ -77,6 +86,7 @@ def contenedores():
                 "detalle": c["Status"],
             }
         )
+    # Orden de la tabla: primero los FO, luego por longitud del id (ST2 antes que ST10) y despues por id
     return sorted(
         lista,
         key=lambda c: (c["tipo"] != "fo", len(c["id"] or ""), c["id"] or "", c["tipo"]),
@@ -86,13 +96,16 @@ def contenedores():
 def central():
     """Estaciones y operarios que conoce la Central (por su panel web). Si no responde, listas vacias."""
     try:
+        # Se le pregunta a la Central (su panel web en /estado) que estaciones y operarios conoce
         with urllib.request.urlopen(f"http://{IP}:{PUERTO_WEB}/estado", timeout=3) as r:
             return json.load(r)
+    # Si no responde, listas vacias para que el Lab siga funcionando
     except Exception:
         return {"estaciones": [], "operarios": []}
 
 
 def orden_central(texto):
+    # POST /orden: la misma orden de texto que se escribe en el panel de la Central (alta OP3, etc)
     req = urllib.request.Request(
         f"http://{IP}:{PUERTO_WEB}/orden", data=texto.encode(), method="POST"
     )
@@ -101,17 +114,21 @@ def orden_central(texto):
 
 def siguiente_numero(prefijo, ids):
     """Siguiente numero libre: ids = ["ST1", "ST7", "lucas"] -> 8"""
+    # Se queda con el numero de cada id que empieza por el prefijo: 'ST7' -> 7
     numeros = [
         int(i[len(prefijo) :])
         for i in ids
         if i.upper().startswith(prefijo) and i[len(prefijo) :].isdigit()
     ]
+    # max + 1; con una lista vacia empieza en 1
     return max(numeros, default=0) + 1
 
 
 def puerto_libre():
+    # Puertos de panel ya usados por los contenedores de este PC
     usados = {int(c["panel"]) for c in contenedores() if c["panel"]}
     p = PRIMER_PUERTO_PANEL
+    # Sube hasta encontrar el primero libre
     while p in usados:
         p += 1
     return p
@@ -119,7 +136,9 @@ def puerto_libre():
 
 def preparar():
     """Imagen y red de docker; solo se construye la imagen si no existe."""
+    # Crea la red de docker (si ya existe da error y se ignora)
     docker("network", "create", RED)
+    # Si la imagen 'wm' no existe, se construye desde la raiz del repo
     if not docker("image", "inspect", IMAGEN)[0]:
         ok, texto = docker("build", "-t", IMAGEN, CARPETA)
         if not ok:
@@ -128,29 +147,36 @@ def preparar():
 
 def lanzar(tipo, id_, comando, entorno=()):
     # Variables extra para el contenedor
+    # Cada contenedor publica su panel en un puerto distinto de este PC
     puerto = puerto_libre()
+    # Nombre del contenedor: tipo-id en minusculas (monitor-st3)
     nombre = f"{tipo}-{id_.lower()}"
     extra = []
 
     for variable in entorno:
+        # Cada variable extra pasa al contenedor con -e
         extra += ["-e", variable]
 
     ok, texto = docker(
+        # -d en segundo plano, -it para que el programa pueda leer el teclado (el menu) sin quedarse sin stdin
         "run",
         "-dit",
         "--name",
         nombre,
         "--network",
         RED,
+        # Etiquetas: asi el Lab sabe luego que contenedores son suyos
         "--label",
         f"wm.tipo={tipo}",
         "--label",
         f"wm.id={id_}",
         "--label",
         f"wm.panel={puerto}",
+        # WM_PANEL=8000 hace que el programa arranque su panel web en el 8000 del contenedor
         "-e",
         "WM_PANEL=8000",
         *extra,
+        # 127.0.0.1: el panel solo se ve desde este PC
         "-p",
         f"127.0.0.1:{puerto}:8000",
         IMAGEN,
@@ -168,18 +194,23 @@ def estacion(id_, ubicacion, caudal, auto=True):
     """Lanza una estacion (monitor + engine). Si ya existe, no falla: explica que pasa."""
     if not ID_VALIDO.match(id_):
         return f"Id no válido: {id_}"
+    # Contenedores de este PC por nombre
     locales = {c["nombre"]: c for c in contenedores()}
+    # Si el monitor existe, la estacion ya esta lanzada aqui
     monitor = locales.get(f"monitor-{id_.lower()}")
     if monitor:  # ya existe en este PC
+        # Partes de la estacion (monitor y engine) que existen pero no estan en marcha
         parados = [
             n
             for n in (monitor["nombre"], f"engine-{id_.lower()}")
             if n in locales and locales[n]["estado"] != "running"
         ]
         if parados:  # si alguna parte estaba caida, la levantamos
+            # docker start levanta las que estaban caidas
             docker("start", *parados)
             return f"{id_} ya existía en este PC: he vuelto a levantar {', '.join(parados)}"
         try:  # en marcha: solo cambiamos su ubicacion con su panel
+            # En marcha: se le pide a su propio panel que cambie la ubicacion (accion /accion/ubicacion)
             datos = json.dumps({"ubicacion": ubicacion}).encode()
             req = urllib.request.Request(
                 f"http://127.0.0.1:{monitor['panel']}/accion/ubicacion",
@@ -192,10 +223,14 @@ def estacion(id_, ubicacion, caudal, auto=True):
             )
         except Exception as e:
             return f"{id_} ya existe en este PC, pero su panel no responde ({e})"
+    # Estaciones de la Central por id: asi se sabe si esta conectada desde otro PC
     en_central = {s["id"]: s for s in central()["estaciones"]}
+    # Misma id conectada en otro PC: no se lanza (la Central rechazaria la segunda)
     if id_ in en_central and en_central[id_]["estado"] != "DESCONECTADA":
         return f"{id_} ya existe y está conectada desde otro PC: elige otro id"
+    # Crea red e imagen si faltan
     preparar()
+    # Monitor: escucha al engine en 6001 y habla con la Central y el Registry (HTTPS)
     lanzar(
         "monitor",
         id_,
@@ -209,8 +244,10 @@ def estacion(id_, ubicacion, caudal, auto=True):
             ubicacion,
             f"https://{IP}:{PUERTO_REGISTRY}",
         ],
+        # Con 'auto' el monitor se da de alta y se autentica solo (WM_AUTO=1)
         ["WM_AUTO=1"] if auto else [],
     )
+    # Engine: se conecta al monitor de su estacion por el nombre del contenedor (misma red de docker) y a Kafka por IP
     lanzar(
         "engine",
         id_,
@@ -225,16 +262,20 @@ def estacion(id_, ubicacion, caudal, auto=True):
             str(caudal),
         ],
     )
+    # Estaba en la Central como DESCONECTADA: ahora vuelve a estar en marcha
     if id_ in en_central:
         return f"{id_} ya existía en la Central (desconectada): vuelve a estar en marcha en '{ubicacion}'"
     return f"Lanzada {id_} en '{ubicacion}' a {caudal} L/min"
 
 
 def estaciones(cuantas, ubicacion, caudal, auto=True):
+    # Ids de la Central y de este PC, para no repetir ninguno
     ids = [s["id"] for s in central()["estaciones"]] + [
         c["id"] for c in contenedores() if c["tipo"] == "monitor"
     ]
+    # Siguiente numero libre de ST
     n = siguiente_numero("ST", ids)
+    # Una por una: ST<n>, ST<n+1>...
     return "\n".join(
         estacion(f"ST{i}", f"{ubicacion} {i}", caudal, auto)
         for i in range(n, n + cuantas)
@@ -244,13 +285,17 @@ def estaciones(cuantas, ubicacion, caudal, auto=True):
 def operario(id_, nombre=""):
     if not ID_VALIDO.match(id_):
         return f"Id no válido: {id_}"
+    # Contenedores de este PC por nombre
     locales = {c["nombre"]: c for c in contenedores()}
+    # FO de este operario si ya existe
     fo = locales.get(f"fo-{id_.lower()}")
     if fo:
         if fo["estado"] != "running":
+            # Si estaba parado se vuelve a levantar
             docker("start", fo["nombre"])
             return f"{id_} ya existía en este PC: lo he vuelto a levantar"
         return f"{id_} ya está en marcha en este PC"
+    # Antes de lanzar el FO se da de alta en la Central
     orden_central(
         f"alta {id_} {nombre or id_}"
     )  # primero el alta en la Central (si ya estaba, no pasa nada)
@@ -258,6 +303,7 @@ def operario(id_, nombre=""):
     lanzar(
         "fo",
         id_,
+        # El FO necesita la IP de Kafka y la del PC (WM_IP) para que la auditoria vea la IP real y no la del contenedor
         ["python", "WM_FO/WM_FO.py", IP, str(PUERTO_KAFKA), id_],
         [f"WM_IP={IP_PC}"],
     )
@@ -265,18 +311,22 @@ def operario(id_, nombre=""):
 
 
 def operarios(cuantos):
+    # Ids de operarios de la Central y de este PC
     ids = [o["id"] for o in central().get("operarios", [])] + [
         c["id"] for c in contenedores() if c["tipo"] == "fo"
     ]
+    # Siguiente numero libre de OP
     n = siguiente_numero("OP", ids)
     return "\n".join(operario(f"OP{i}", f"Operario {i}") for i in range(n, n + cuantos))
 
 
 # Oficina meteorologica del ordenador, las variables se escriben en el panel y pasan al contenedor
 def wm_w(clave_owm, clave_api):
+    # Solo puede haber un WM_W por PC
     if any(c["tipo"] == "wmw" for c in contenedores()):
         return "WM_W ya esta lanzado en este PC: abrero desde la tabla"
 
+    # Las dos claves se piden en el panel y pasan por variable de entorno: no se guardan en ningun fichero
     if not clave_owm or not clave_api:
         return "Hacen falta la API key de OpenWeather y la WM_API_KEY de API_Central"
 
@@ -285,6 +335,7 @@ def wm_w(clave_owm, clave_api):
     lanzar(
         "wmw",
         "W",
+        # WM_W habla con la API por HTTPS
         ["python", "WM_W/WM_W.py", f"https://{IP}:{PUERTO_API}"],
         [f"WM_OWM_KEY={clave_owm}", f"WM_API_KEY={clave_api}"],
     )
@@ -293,25 +344,31 @@ def wm_w(clave_owm, clave_api):
 
 
 def contenedor(nombre, que):
+    # Solo se actua sobre contenedores que existen (con la etiqueta)
     if nombre not in {c["nombre"] for c in contenedores()}:
         return "No existe ese contenedor"
+    # Nombre de la accion -> comando de docker. 'tirar' = kill (corta ya); 'parar' = stop con 2 s de margen
     comandos = {
         "tirar": ["kill"],
         "parar": ["stop", "-t", "2"],
         "levantar": ["start"],
         "borrar": ["rm", "-f"],
     }
+    # Se ejecuta el comando elegido sobre ese contenedor
     ok, texto = docker(*comandos[que], nombre)
     return f"{nombre}: {que} -> {'hecho' if ok else texto}"
 
 
 def borrar_todo():
+    # Todos los contenedores con etiqueta wm.tipo
     for c in contenedores():
+        # rm -f los borra aunque esten en marcha
         docker("rm", "-f", c["nombre"])
     return "Borrados todos los contenedores de WaterManagement de este PC"
 
 
 def reconstruir():
+    # Reconstruye la imagen 'wm' con el codigo actual
     ok, texto = docker("build", "-t", IMAGEN, CARPETA)
     return (
         "Imagen reconstruida (los contenedores nuevos usarán el código nuevo)"
@@ -363,6 +420,7 @@ setInterval(lista,2000);lista();
 
 
 class Manejador(BaseHTTPRequestHandler):
+    # Respuesta HTTP sencilla: codigo, cabeceras y cuerpo
     def _responder(self, codigo, cuerpo, tipo="text/plain; charset=utf-8"):
         datos = cuerpo.encode("utf-8")
         self.send_response(codigo)
@@ -372,16 +430,21 @@ class Manejador(BaseHTTPRequestHandler):
         self.wfile.write(datos)
 
     def do_GET(self):
+        # /lista: JSON con los contenedores, lo pide la pagina cada 2 s
         if self.path == "/lista":
             return self._responder(200, json.dumps(contenedores()), "application/json")
+        # Cualquier otra ruta devuelve la pagina; __IP__ y __WEB__ se sustituyen por la IP y puerto de la Central
         pagina = PAGINA.replace("__IP__", IP).replace("__WEB__", str(PUERTO_WEB))
         self._responder(200, pagina, "text/html; charset=utf-8")
 
     def do_POST(self):
+        # La ultima parte de la ruta es la accion: /accion/estacion -> 'estacion'
         que = self.path.rsplit("/", 1)[-1]
+        # Se lee el cuerpo JSON de la peticion (vacio = {})
         d = json.loads(
             self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"
         )
+        # Cada accion llama a su funcion y devuelve un texto que se enseña en la pagina
         try:
             if que == "estaciones":
                 texto = estaciones(
@@ -413,20 +476,24 @@ class Manejador(BaseHTTPRequestHandler):
                 texto = reconstruir()
             else:
                 texto = "Acción desconocida"
+        # Cualquier error se devuelve como texto para verlo en la pagina
         except Exception as e:
             texto = f"Error: {e}"
         self._responder(200, texto)
 
+    # Se desactiva el log por consola de cada peticion
     def log_message(self, *args):
         pass
 
 
 if __name__ == "__main__":
+    # Se necesita la IP de la Central; el puerto web es opcional
     if len(sys.argv) not in (2, 3):
         print("Uso: python3 WM_Lab/WM_Lab.py <ip_central> [puerto_web]")
         sys.exit(1)
     IP = sys.argv[1]
     PUERTO = int(sys.argv[2]) if len(sys.argv) == 3 else 9000
+    # Puertos configurables por variable de entorno, con los valores por defecto del proyecto
     PUERTO_CENTRAL = int(os.environ.get("WM_PUERTO_CENTRAL", 5050))
     PUERTO_KAFKA = int(os.environ.get("WM_PUERTO_KAFKA", 9092))
     PUERTO_WEB = int(os.environ.get("WM_PUERTO_WEB_CENTRAL", 8080))
@@ -434,5 +501,6 @@ if __name__ == "__main__":
     PUERTO_API = int(os.environ.get("WM_PUERTO_API", 5001))
     IP_PC = ip_pc()
 
+    # El Lab solo escucha en local (127.0.0.1): maneja docker, no debe verse desde fuera
     print(f"WM_Lab en http://localhost:{PUERTO}  (Central {IP})")
     ThreadingHTTPServer(("127.0.0.1", PUERTO), Manejador).serve_forever()
