@@ -6,3 +6,5 @@ estado_*.json
 .DS_Store
 pruebas/
 certs/clave.pem
+WM_Front/
+WM_Lab/
