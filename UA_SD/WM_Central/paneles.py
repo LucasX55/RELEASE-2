@@ -28,7 +28,7 @@ def datos_panel():
     regando = {s["operario"]: s["id"] for s in lista if s["operario"]}
     operarios = [{"id": f["id"], "nombre": f["name"], "regando": regando.get(f["id"], "")} for f in db.get_operators()]
     historico = [dict(f) for f in db.last_irrigations(30)]
-    return {"estaciones": lista, "operarios": operarios, "historico": historico, "mensajes": list(mensajes)}
+    return {"estaciones": lista, "operarios": operarios, "historico": historico, "mensajes": list(mensajes), "clima_error": estado.aviso_clima}  
 
 
 #########################################################################

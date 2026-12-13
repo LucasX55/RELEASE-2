@@ -1,8 +1,9 @@
 #########################################################################
-# Parte Cloud de WaterManagement: Kafka + WM_Central (con su BD SQLite)
-# Es lo que corre en la maquina de AWS. Se arranca con:
-#   sudo IP_KAFKA=<ip_publica> docker compose up -d --build
-# IP_KAFKA es la IP con la que los PCs del laboratorio llegan a Kafka
+# Parte Cloud de WaterManagement: Kafka, WM_Central, WM_Registry, API_Central y Front
+# (con la BD SQLite y el log de auditoria en un volumen compartido). Es lo que corre en AWS:
+#   sudo IP_KAFKA=<ip_publica> WM_API_KEY=<secreto> docker compose up -d --build
+# IP_KAFKA es la IP con la que los PCs del laboratorio llegan a Kafka.
+# certs/ tiene que tener cert.pem y clave.pem (la clave privada solo existe en esta maquina)
 #########################################################################
 services:
 
@@ -56,7 +57,64 @@ services:
       PUERTO_SOCKETS: 5050 #puerto donde escucha a los monitores
       PORT: 8080 #puerto del panel web
     volumes:
-      - datos-central:/data #aqui esta el archivo de la BD
+      - datos-central:/data #aqui esta el archivo de la BD (y ahora el log de auditoria)
+      - ./certs:/app/certs:ro #certificado y clave privada del TLS (solo lectura)
+
+  #########################################################################
+  #WM_Registry, API REST por HTTPS para el alta/baja de estaciones
+  # Comparte la BD con la Central: la Central lee de ahi las credenciales
+  #########################################################################
+  registry:
+    build: .
+    container_name: registry
+    restart: unless-stopped
+    command: python WM_Registry/WM_Registry.py 5000 certs/cert.pem certs/clave.pem
+    environment:
+      WM_TOKEN_MIN: ${WM_TOKEN_MIN:-20} #minutos que vale un token (para la prueba en clase se puede bajar a 1)
+    ports:
+      - 5000:5000
+    volumes:
+      - datos-central:/data
+      - ./certs:/app/certs:ro
+
+  #########################################################################
+  #API_Central, API REST por HTTPS (la usan el Front y WM_W)
+  # Lee el estado en vivo del panel de la Central y le manda las alertas a /orden (red interna)
+  #########################################################################
+  api:
+    build: .
+    container_name: api
+    restart: unless-stopped
+    depends_on:
+      - central
+    command: python WM_API/WM_API_Central.py 5001
+    ports:
+      - 5001:5001
+    environment:
+      WM_API_KEY: ${WM_API_KEY:?Falta WM_API_KEY} #si no se pasa, compose se niega a arrancar
+      WM_CENTRAL_WEB: http://central:8080
+    volumes:
+      - datos-central:/data
+      - ./certs:/app/certs:ro
+
+  #########################################################################
+  #Front, pagina publica (Node.js, sin paquetes)
+  #########################################################################
+  front:
+    image: node:22-slim
+    container_name: front
+    restart: unless-stopped
+    depends_on:
+      - api
+    working_dir: /app/WM_Front
+    command: node server.js 3000 https://api:5001 /app/certs/cert.pem
+    environment:
+      NODE_EXTRA_CA_CERTS: /app/certs/cert.pem #para que Node confie en el certificado autofirmado de la API
+    ports:
+      - 3000:3000
+    volumes:
+      - ./WM_Front:/app/WM_Front:ro
+      - ./certs/cert.pem:/app/certs/cert.pem:ro
 
 volumes:
   datos-central: #volumen de docker donde vive la BD
