@@ -139,3 +139,74 @@ código que íbamos escribiendo, encontrara errores y propusiera correcciones, y
 ### 14. Documentación
 - `PROTOCOLO.md` y `Readme.md` de la R2: la IA propuso el texto y las tablas a partir del código; los revisamos y pegamos nosotros.
 - Memoria: la IA preparó un borrador con la estructura de la memoria de la R1, rellenado a partir del código del repositorio. Las partes que dependen de pruebas reales (resultados y capturas) las rellenamos nosotros.
+
+
+
+
+### 15. Central, API y despliegue de la R2 (Lucas)
+Las partes centrales (cifrado y TLS, autenticación con token, revocación, auditoría y API_Central) las hicimos mano a mano con la IA: le preguntábamos cómo enfocar cada cambio, nos proponía matices de código con su explicación y nosotros lo teníamos en cuenta para integrarlo en nuestra Central, lo adaptábamos y lo probábamos. Las decisiones de diseño, la integración, el despliegue y las pruebas son nuestras, consultándole cuando teníamos dudas.
+- "¿Cómo afrontamos la R2 en mi parte (Central, common y API)? ¿Por dónde empiezo y en qué orden?" → plan por pasos: primero el cifrado y el TLS en `common`, después la autenticación con token, Kafka cifrado y revocación, la auditoría, la API y, al final, la BD y la nube. Cada paso que , por qué y cómo probarlo.
+
+
+**Contrato de la API con Jaime**
+- "Mi compañero me ha dicho esto, ¿qué opinamos? ¿No teníamos uno ya?" → la Central ya tenía su API definida; decidimos quedarnos con ella.
+- "Según la práctica, ¿qué deberíamos hacer? ¿Nos estaríamos complicando la vida?" / "Tampoco está en lo que pide la guía de corrección, ¿no?" → revisamos juntos el enunciado y la guía de corrección, también lo que piden de forma indirecta.
+- "¿Tenemos que hacer eso seguro? ¿Tienen razón?" → solo aceptamos que `DELETE /alertas` devuelva 200 siempre. Propusimos el nombre «FUERA DE SERVICIO (CLIMA ADVERSO)» para el estado nuevo.
+
+**Cifrado, TLS y autenticación con token**
+- "¿Cómo debería entrar el Monitor en la Central ahora que hay Registry? ¿Le doy la credencial o el token?" → token del Registry por un socket TLS y, si vale, la Central entrega una clave simétrica propia de la estación. Lo implementamos mano a mano con la IA.
+- "¿Para qué ciframos con Fernet si ya hay TLS?" → TLS protege el canal y el token; Fernet, cada mensaje con la clave de su estación, también por Kafka.
+- "¿Tenemos que hacer algún cambio más según el estado actual del código, o puedo seguir?"
+- "¿Cómo deberíamos cifrar los mensajes entre la Central y las estaciones? ¿Qué algoritmo usamos y dónde guardamos las claves?" → Fernet (AES + HMAC) con una clave por estación guardada en la BD, nunca en el código.
+- "¿Cómo ponemos TLS en el socket sin tener un dominio?" → certificado autofirmado con la IP en el SAN, que el cliente fija.
+- "¿Cómo debería entrar el Monitor en la Central ahora que hay Registry? ¿Le doy la credencial o el token?" → token del Registry por un socket TLS y, si vale, la Central entrega la clave simétrica de la estación.
+- "¿Cómo hacemos que el token caduque sin cortar los riegos?" → renovación al 80 % por la misma conexión con `RENOVAR`, y `KO#TOKEN_CADUCADO` si no se ha renovado.
+
+
+**Kafka cifrado, revocación y auditoría**
+- "¿Está todo bien en mi rama hasta aquí?" → la IA encontró que `desconectar` y `cambiar_fuga` se llamaban con la IP antes de aceptarla (TypeError) y que faltaban los estados nuevos en `COLORES`. Lo corregimos.
+- Adaptamos los comentarios del código a nuestra manera de escribirlos y cambiamos el evento de fin de riego a `RIEGO_FINALIZADO`, que se entiende mejor en la auditoría.
+- "¿Mi compañero necesita algo de mi parte con urgencia o vamos más o menos a la par?"
+- "¿Cómo ciframos lo que va por Kafka si cada estación tiene su clave?" → un sobre con el `id_ws` en claro y los datos cifrados.
+- "¿Cómo debería funcionar «restaurar claves» y qué pasa si la estación está regando?" → SIN CLAVE, se corta el riego y la estación vuelve con una clave nueva al autenticarse.
+- "¿Cómo detectamos que la clave no coincide en un extremo?" → ERROR DE CLAVE cuando un mensaje no se descifra, sin cortar la conexión, para que se recupere sola.
+- "¿Cómo planteamos el registro de auditoría para que cumpla lo que pide el enunciado?" → una línea JSON por evento con fecha, quién, IP, acción y detalle, en un fichero compartido que la API publica.
+
+
+**Dividir la Central en módulos**
+- "La Central está quedando muy grande, ¿sería interesante separarla por módulos? ¿Entra dentro de lo legal con las prácticas?" → la idea fue nuestra: con un fichero de 800 líneas, en la corrección nos costaría encontrar cada parte. La IA confirmó que no lo prohíben ni el enunciado ni la guía de corrección.
+- El reparto lo hicimos mano a mano con la IA, que propuso los ficheros de cada módulo: `estado` (lo compartido), `monitores` (sockets TLS), `ordenes` (consola y panel), `clima` (alertas), `paneles` (lo que se enseña) y `WM_Central.py` solo para el arranque. Nos explicó la regla de usar `estado.X` para las variables que cambian al arrancar. Lo integramos y probamos nosotros (`py_compile` y arrancando la Central) y lo subimos en nuestros commits.
+- "Ya dividida, ¿debería partirla más?" / "¿Riegos podríamos dividirlo un poco más?" → separamos `riegos` en `peticiones` (con los FO) y `engines` (con los Engine), que eran dos conversaciones de Kafka distintas.
+- "¿No me recomiendas dividir monitores?" → se quedó entero: es una sola conversación (el socket de cada Monitor).
+
+**API_Central y despliegue en la nube**
+- "Aparte de la API y la nube, ¿qué nos falta?" / "Ya vamos a probar, ¿no?" → al revisar main antes de desplegar, la IA encontró el nombre del certificado mal escrito en el `Dockerfile`, que el Front no aceptaba el certificado autofirmado (`NODE_EXTRA_CA_CERTS`) y que faltaba `.env` en el `.gitignore`. Lo arreglamos nosotros.
+- "En AWS aún tengo lo de la práctica anterior, ¿lo pongo dentro o creo uno nuevo?" / "Tengo `generar.sh` pero no `cert.pem` subido, ¿no?" → desplegamos nosotros la R2 en la EC2: limpiar la R1, clonar, generar el certificado y la clave de la API, y abrir los puertos.
+- "La clave larga, ¿de dónde la saco?" / "¿Y la de OpenWeather?" → las dos en variables de entorno, nunca en el repositorio.
+- "¿Cómo deberíamos plantear la API_Central: dentro de la Central o como proceso aparte?" → proceso aparte, que lee el estado de la Central y le manda órdenes, para que solo la Central cambie estados.
+- "¿Cómo protegemos las escrituras de la API sin complicarlo?" → cabecera `X-API-Key` comparada con `hmac.compare_digest`; las lecturas, libres.
+- "¿Qué pasa con la API si se cae la Central?" → responde 503, y lo que viene de la BD sigue funcionando.
+- "¿Cómo desplegamos la R2 en AWS sin subir secretos al repositorio?" → `cert.pem` en git; `clave.pem` y `.env` solo en la EC2; todo con `docker compose`.
+
+**Pruebas**
+- Hicimos las pruebas contra la nube y consultamos a la IA cada resultado que no entendíamos: alta y token, riego cifrado (en Kafka solo se ve `id_ws` y `gAAAA…`), revocar y volver a autenticar, clave distinta en un extremo, alerta de clima con riego en marcha, API sin clave (401) y caída de un Monitor.
+- "¿A qué segundo se renueva el token si es al 80 %?" → a los 960 s de 1200; lo comprobamos en la Central.
+- "Si lo piden, ¿tenemos que arreglarlo?" → la auditoría ya tenía la IP de la WS y del FO; añadimos también la de WM_W.
+- "Al final no hace falta pedir litros, ¿no?" → decidimos quitarlo del FO.
+- "¿Qué nos queda para que esté todo limpio para entregar?" / "¿El README está bien o se ha quedado corto como en la práctica anterior?" → lo ampliamos con el paso a paso y los comandos de Docker de todos los módulos.
+
+**Estudio**
+- "Explícame de cero a experto cómo era el código y cómo es ahora, para poder comprender todo lo que ha hecho mi compañero" → la IA preparó una página de estudio con el mapa del sistema, el código línea a línea.
+
+**Dudas que nos resolvió la IA**
+Con explicaciones y vídeos cortos de cada parte:
+- Kafka: ¿por qué el FO no recibía las respuestas hasta hacer `docker restart`? ¿Qué es la asignación de particiones? ¿`latest` o `earliest`?
+- Central: ¿cuándo se reutiliza y cuándo se rechaza una estación con un id repetido? ¿Por qué el caudal lo valida la Central? ¿Por qué no se borra una estación conectada?
+- Panel y laboratorio: ¿cómo hace un botón lo mismo que una orden de consola? ¿Cómo añade WM_Lab estaciones con todo en marcha? ¿Por qué `arrancar.sh` espera a los puertos de la nube?
+- Certificados y Kafka: ¿dónde se genera el certificado y por qué solo se sube `cert.pem`? ¿Qué va cifrado por Kafka y qué no?
+- Cifrado: ¿qué aporta el HMAC además del AES? ¿Qué significa fijar un certificado autofirmado?
+- Autenticación: ¿qué diferencia hay entre credencial, token y clave simétrica? ¿Cómo comprueba la Central el token sin llamar al Registry? ¿Qué pasa si caduca con la estación conectada?
+- Revocación: ¿por qué el sobre lleva el `id_ws` en claro? ¿Qué pasa al revocar una clave en mitad de un riego? ¿Y si la clave cambia solo en un extremo?
+- Auditoría: ¿qué lleva cada evento y por qué una línea JSON?
+- API y estados: ¿qué significan 401, 404 y 503? ¿Por qué la API no escribe en la BD? ¿Por qué `hmac.compare_digest`? ¿En qué orden se decide el estado de una estación?
+- Nube: ¿cómo comparten la BD la Central, el Registry y la API? ¿Qué secretos quedan fuera del repositorio?
