@@ -43,7 +43,7 @@ def bloquear(st_id, bloqueada):
 def ejecutar_orden(linea):
     partes = linea.split() #separamos por espacios, ej: iniciar ST1 30 -> [iniciar, ST1, 30]
     ip = "-"
-    if partes and partes[0].startswith("@"): #si empieza por @, es la IP de quien lo escribe (consola o panel web)
+    if partes and partes[0].startswith("@"): #si empieza por @, es la IP de quien ha llamado a la API (WM_W)
         ip = partes[0][1:]
         partes = partes[1:] #quitamos la IP de la lista de partes
     if len(partes) == 0: #linea vacia
