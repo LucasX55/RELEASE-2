@@ -24,7 +24,7 @@ COPY WM_FO/ WM_FO/
 COPY WM_Registry/ WM_Registry/
 COPY WM_API/ WM_API/
 COPY WM_W/ WM_W/
-COPY certs/certs.pem certs/certs.pem
+COPY certs/cert.pem certs/cert.pem
 
 # Carpeta para la BD de la Central (el compose monta aqui el volumen)
 RUN mkdir -p /data

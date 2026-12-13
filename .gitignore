@@ -8,3 +8,5 @@ certs/clave.pem
 **/certs/clave.pem
 **/cred_*.json
 **/auditoria.log
+.env
+*.db-*
