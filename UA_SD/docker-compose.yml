@@ -60,7 +60,10 @@ services:
       - datos-central:/data #aqui esta el archivo de la BD (y ahora el log de auditoria)
       - ./certs:/app/certs:ro #certificado y clave privada del TLS (solo lectura)
 
-  
+  #########################################################################
+  #WM_Registry, API REST por HTTPS para el alta/baja de estaciones
+  # Comparte la BD con la Central: la Central lee de ahi las credenciales
+  #########################################################################
   registry:
     build: .
     container_name: registry
@@ -74,7 +77,10 @@ services:
       - datos-central:/data
       - ./certs:/app/certs:ro
 
-  
+  #########################################################################
+  #API_Central, API REST por HTTPS (la usan el Front y WM_W)
+  # Lee el estado en vivo del panel de la Central y le manda las alertas a /orden (red interna)
+  #########################################################################
   api:
     build: .
     container_name: api
@@ -91,7 +97,9 @@ services:
       - datos-central:/data
       - ./certs:/app/certs:ro
 
-
+  #########################################################################
+  #Front, pagina publica (Node.js, sin paquetes)
+  #########################################################################
   front:
     image: node:22-slim
     container_name: front
