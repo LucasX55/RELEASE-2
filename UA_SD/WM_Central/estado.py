@@ -80,7 +80,9 @@ def foto():
                 fila["volumen"] = round(est.riego["volumen"], 2)
                 fila["operario"] = est.riego["operador"]
             lista.append(fila)
+    ciudades = {c["id_ws"]: c["ciudad"] for c in db.lista_clima()} 
     for fila in lista: #lo que sabe el Registry (fuera del candado: es otra consulta a la BD)
+        fila["ciudad"] = ciudades.get(fila["id"]) or "" 
         reg = registro.obtener(fila["id"])
         fila["registrada"] = reg is not None
         fila["token"] = texto_token(reg)
