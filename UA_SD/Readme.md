@@ -20,11 +20,11 @@ Simulación de una red de estaciones de riego controlada por una central. Releas
 | `Nombres.txt`     | Autores |
 
 ## Arranque rápido (Central en la nube)
-La Central, el Registry, la API y Kafka están desplegados en una máquina EC2 de AWS (IP `3.218.31.175`) con `docker compose`.
+La Central, el Registry, la API, el Front y Kafka están desplegados en una máquina EC2 de AWS (IP `3.218.31.175`) con `docker compose`.
 Arrancan solos al encender la máquina (`restart: unless-stopped`).
 
 - Panel web de la Central: **http://3.218.31.175:8080**
-- Panel del Front (Node): ver «Front» más abajo, en el PC que se quiera.
+- Front (Node): **http://3.218.31.175:3000**
 - En cada PC que vaya a tener estaciones y operarios (con Docker abierto):
 
 ```
@@ -35,9 +35,9 @@ El script espera a que respondan los puertos 5050, 9092, 8080, 5000 y 5001, elig
 el siguiente sigue donde acabó el anterior), da de alta a los operarios y lanza todo. Las estaciones se dan de alta solas
 en el Registry. Se lanza en un PC y luego en el otro, no a la vez. Para recoger: `./WM_FO/parar_operarios.sh; ./WM_WS/parar_estaciones.sh`.
 
-Usar un operario: `docker attach fo-op1` (salir sin cerrarlo: Ctrl+P y Ctrl+Q; en Git Bash de Windows, `winpty` delante).
+Usar un operario: desde el panel de WM_Lab en **http://localhost:9000** (lo abre `arrancar.sh`). Si lo prefieres, por consola: `docker attach fo-op1` (salir sin cerrarlo: Ctrl+P y Ctrl+Q; en Git Bash de Windows, `winpty` delante).
 
-La red de la universidad bloquea los puertos de la nube (5000, 5001, 5050 y 9092): para llegar a AWS hay que usar otra red (por ejemplo, datos del móvil).
+Si desde una red concreta no se llega a AWS, probad con otra (por ejemplo, datos del móvil).
 
 ## Seguridad en pocas líneas
 - Cada estación se da de alta en el Registry y recibe una **credencial**; con ella pide un **token** que caduca (`WM_TOKEN_MIN`, 20 min).
@@ -71,8 +71,10 @@ cd certs && ./generar.sh <ip_publica>
 Crea `cert.pem` (público, va en el repositorio y lo usan todos los clientes) y `clave.pem` (privada, solo en la máquina de la nube, nunca a git).
 
 ## Docker sin la nube (Central en un PC)
+
 ```
-IP_KAFKA=<ip_de_este_pc> docker compose up -d --build                         # Kafka + Central + Registry + API
+cd certs && ./generar.sh localhost && cd ..                                   # certificado (la clave no va a git)
+IP_KAFKA=<ip_de_este_pc> WM_API_KEY=<secreto> docker compose up -d --build    # Kafka + Central + Registry + API + Front
 docker build -t wm .                                                          # una imagen para todos los módulos
 ./WM_WS/lanzar_estaciones.sh <cuantas> <ip_central> <puerto> <kafka> [primera] [caudal]
 ./WM_FO/lanzar_operarios.sh <cuantos> <kafka> [fichero] [primero]
@@ -82,8 +84,10 @@ Antes de lanzar operarios hay que darlos de alta: `altas <N>` en el panel web.
 
 ## Despliegue en AWS (una vez)
 1. AWS Academy Learner Lab → Start Lab → EC2: instancia Ubuntu 24.04 (t3.small) con IP elástica.
-2. Grupo de seguridad, reglas de entrada TCP: 22, 5000, 5001, 5050, 8080 y 9092 desde `0.0.0.0/0`.
-3. Por `ssh`: instalar Docker, clonar el repositorio, `cd UA_SD/certs && ./generar.sh <ip_elastica>` y
-   `sudo IP_KAFKA=<ip_elastica> docker compose up -d --build`.
+2. Grupo de seguridad, reglas de entrada TCP: 22, 3000, 5000, 5001, 5050, 8080 y 9092 desde `0.0.0.0/0`.
+3. Por `ssh`: instalar Docker y clonar el repositorio. Después, desde `UA_SD`:
+   - `bash certs/generar.sh <ip_elastica>` (crea `cert.pem` y `clave.pem`; la clave no va a git)
+   - crear un fichero `.env` con `WM_API_KEY=<secreto>` (no va a git)
+   - `sudo IP_KAFKA=<ip_elastica> docker compose up -d --build`
 
 Al cambiar el código de la Central: `git pull` en la máquina y repetir el `docker compose up -d --build`.
