@@ -245,7 +245,7 @@
 
             $("estaciones").innerHTML = tabla([
                 ["Id", (e) => `<b>${esc(e.id)}</b>`],
-                ["Ubicación", (e) => esc(e.ubicacion)],
+                ["Ubicación", (e) => esc(e.ubicacion + (e.ciudad ? " / " + e.ciudad : ""))],
                 ["Estado", (e) => `<span class="estado ${claseEstado(e.estado)}">${esc(e.estado)}</span>`],
                 ["Registrada", (e) => sino(e.registrada)],
                 ["Conectada", (e) => sino(e.activa)],
@@ -268,7 +268,7 @@
 
             $("alertas").innerHTML = tabla([
                 ["Estación", (e) => `<b>${esc(e.id)}</b>`],
-                ["Ubicación", (e) => esc(e.ubicacion)],
+                ["Ubicación", (e) => esc(e.ubicacion + (e.ciudad ? " / " + e.ciudad : ""))],
                 ["Motivo", (e) => `<span class="alerta">${esc(e.alerta)}</span>`],
             ], d.estaciones.filter((e) => e.alerta), "Ninguna alerta activa");
 
