@@ -108,6 +108,8 @@ services:
       - api
     working_dir: /app/WM_Front
     command: node server.js 3000 https://api:5001 /app/certs/cert.pem
+    environment:
+      NODE_EXTRA_CA_CERTS: /app/certs/cert.pem #para que Node confie en el certificado autofirmado de la API
     ports:
       - 3000:3000
     volumes:
