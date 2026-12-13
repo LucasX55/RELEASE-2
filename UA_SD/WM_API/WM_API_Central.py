@@ -68,6 +68,7 @@ def protegido():
 
 def orden_central(texto):
     """Manda una orden de texto a la Central (la misma que un boton de su panel). True si la recibe."""
+    texto = f"@{request.remote_addr}"
     try:
         peticion = urllib.request.Request(CENTRAL_WEB + "/orden", data=texto.encode(), method="POST")
         urllib.request.urlopen(peticion, timeout=2).close()

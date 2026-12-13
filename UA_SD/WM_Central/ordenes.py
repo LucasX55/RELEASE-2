@@ -42,6 +42,10 @@ def bloquear(st_id, bloqueada):
 #########################################################################
 def ejecutar_orden(linea):
     partes = linea.split() #separamos por espacios, ej: iniciar ST1 30 -> [iniciar, ST1, 30]
+    ip = "-"
+    if partes and partes[0].startswith("@"): #si empieza por @, es la IP de quien lo escribe (consola o panel web)
+        ip = partes[0][1:]
+        partes = partes[1:] #quitamos la IP de la lista de partes
     if len(partes) == 0: #linea vacia
         return
     orden = partes[0].lower() #da igual mayusculas o minusculas
@@ -66,13 +70,13 @@ def ejecutar_orden(linea):
         resto, temp = partes[3:], None
         if resto and resto[0].lstrip("-").replace(".", "", 1).isdigit(): #si lo siguiente es un numero, es la temperatura
             temp, resto = float(resto[0]), resto[1:]
-        clima.alerta_clima(partes[1], partes[2].upper(), temp, " ".join(resto) or None)
+        clima.alerta_clima(partes[1], partes[2].upper(), temp, " ".join(resto) or None, ip)
     elif orden == "cancelar" and len(partes) == 2: #la usa API_Central: cancelar ST1
-        clima.cancelar_alerta(partes[1])
+        clima.cancelar_alerta(partes[1], ip)
     elif orden == "clima_error": #la usa API_Central: WM_W no llega a OpenWeather
-        clima.cambiar_aviso_clima(" ".join(partes[1:]) or "Imposible acceder al clima. Conexión con OpenWeather no disponible.")
+        clima.cambiar_aviso_clima(" ".join(partes[1:]) or "Imposible acceder al clima. Conexión con OpenWeather no disponible.", ip)
     elif orden == "clima_ok": #la usa API_Central: OpenWeather vuelve a contestar
-        clima.cambiar_aviso_clima("")
+        clima.cambiar_aviso_clima("", ip)
     elif orden in ("iniciar", "parar", "bloquear", "activar") and len(partes) >= 2: #ordenes que van a una estacion o a todas
         if partes[1].lower() == "todas": #hacemos la lista de estaciones a las que afecta
             with candado:
