@@ -104,8 +104,7 @@ código que íbamos escribiendo, encontrara errores y propusiera correcciones, y
 
 ### 8. Documentación
 - Actualizar `PROTOCOLO.md` y `Readme.md`, y preparar el guion de la corrección.
--Ayudar a comentar gran parte de central BD y web por su gran volumen de lineas (pricipalmente lineas auxiliares)
-
+- Ayudar a comentar gran parte de la Central, la BD y el panel web por su gran volumen de líneas (principalmente líneas auxiliares).
 
 
 ## Release 2 (seguridad y API REST)
@@ -134,18 +133,18 @@ código que íbamos escribiendo, encontrara errores y propusiera correcciones, y
 ### 13. Despliegue y pruebas
 - Revisión de las ramas de Lucas (`Lucas`, `main`, `Jaime`) → la Central ya traía token y cifrado, pero faltaban la API en `WM_API/`, `WM_W/` y `certs/cert.pem` en el Dockerfile y los servicios del Registry y la API en el compose.
 - `arrancar.sh`: añadir los puertos 5000 y 5001 a la espera.
-- Guía de pruebas de la R2 (token, clave, OpenWeather caído, Registry caído) que ejecutamos nosotros.
+- Guía de pruebas de la R2 (token, clave, clima, API, caídas y dos PCs). Ejecutamos nosotros las de token, clave, alerta de clima, API protegida, caída de Monitor, Engine y FO, dos PCs y token caducado.
 
 ### 14. Documentación
 - `PROTOCOLO.md` y `Readme.md` de la R2: la IA propuso el texto y las tablas a partir del código; los revisamos y pegamos nosotros.
-- Memoria: la IA preparó un borrador con la estructura de la memoria de la R1, rellenado a partir del código del repositorio. Las partes que dependen de pruebas reales (resultados y capturas) las rellenamos nosotros.
-
-
+- Revisión de la práctica contra el documento de revisión: la IA repasó el código y los entregables punto por punto y señaló lo que faltaba o no cuadraba; cada cambio lo aplicamos y probamos nosotros.
+- Comentarios del código: la IA añadió comentarios línea a línea dentro de las funciones que solo tenían comentario arriba (Registry, Monitor, Engine, WM_W, FO, WM_Lab, el `index.html` del Front, `arrancar.sh` y `generar.sh`). Solo se insertaron líneas de comentario, sin tocar el código ni los comentarios que ya había, y se comprobó que el código no cambió.
+- Memoria de la R2: la IA reorganizó la memoria con la estructura de la R1 y la rellenó con las pruebas y capturas que hicimos nosotros.
 
 
 ### 15. Central, API y despliegue de la R2 (Lucas)
 Las partes centrales (cifrado y TLS, autenticación con token, revocación, auditoría y API_Central) las hicimos mano a mano con la IA: le preguntábamos cómo enfocar cada cambio, nos proponía matices de código con su explicación y nosotros lo teníamos en cuenta para integrarlo en nuestra Central, lo adaptábamos y lo probábamos. Las decisiones de diseño, la integración, el despliegue y las pruebas son nuestras, consultándole cuando teníamos dudas.
-- "¿Cómo afrontamos la R2 en mi parte (Central, common y API)? ¿Por dónde empiezo y en qué orden?" → plan por pasos: primero el cifrado y el TLS en `common`, después la autenticación con token, Kafka cifrado y revocación, la auditoría, la API y, al final, la BD y la nube. Cada paso que , por qué y cómo probarlo.
+- "¿Cómo afrontamos la R2 en mi parte (Central, common y API)? ¿Por dónde empiezo y en qué orden?" → plan por pasos: primero el cifrado y el TLS en `common`, después la autenticación con token, Kafka cifrado y revocación, la auditoría, la API y, al final, la BD y la nube. Cada paso explica qué hace, por qué y cómo probarlo.
 
 
 **Contrato de la API con Jaime**
@@ -156,12 +155,9 @@ Las partes centrales (cifrado y TLS, autenticación con token, revocación, audi
 **Cifrado, TLS y autenticación con token**
 - "¿Cómo debería entrar el Monitor en la Central ahora que hay Registry? ¿Le doy la credencial o el token?" → token del Registry por un socket TLS y, si vale, la Central entrega una clave simétrica propia de la estación. Lo implementamos mano a mano con la IA.
 - "¿Para qué ciframos con Fernet si ya hay TLS?" → TLS protege el canal y el token; Fernet, cada mensaje con la clave de su estación, también por Kafka.
-- "¿Tenemos que hacer algún cambio más según el estado actual del código, o puedo seguir?"
 - "¿Cómo deberíamos cifrar los mensajes entre la Central y las estaciones? ¿Qué algoritmo usamos y dónde guardamos las claves?" → Fernet (AES + HMAC) con una clave por estación guardada en la BD, nunca en el código.
 - "¿Cómo ponemos TLS en el socket sin tener un dominio?" → certificado autofirmado con la IP en el SAN, que el cliente fija.
-- "¿Cómo debería entrar el Monitor en la Central ahora que hay Registry? ¿Le doy la credencial o el token?" → token del Registry por un socket TLS y, si vale, la Central entrega la clave simétrica de la estación.
 - "¿Cómo hacemos que el token caduque sin cortar los riegos?" → renovación al 80 % por la misma conexión con `RENOVAR`, y `KO#TOKEN_CADUCADO` si no se ha renovado.
-
 
 **Kafka cifrado, revocación y auditoría**
 - "¿Está todo bien en mi rama hasta aquí?" → la IA encontró que `desconectar` y `cambiar_fuga` se llamaban con la IP antes de aceptarla (TypeError) y que faltaban los estados nuevos en `COLORES`. Lo corregimos.
