@@ -13,7 +13,7 @@ import estado, engines #los otros módulos de la Central (se llaman como modulo.
 # a /orden del panel, igual que un boton: "alerta ST1 HELADA -3.5 Yakutsk" o "cancelar ST1"
 # Con alerta, si la estacion esta regando el riego acaba normal y despues pasa a FUERA DE SERVICIO (CLIMA ADVERSO)
 #########################################################################
-def alerta_clima(st_id, motivo, temp_c=None, ciudad=None):
+def alerta_clima(st_id, motivo, temp_c=None, ciudad=None, ip ="-"):
     with candado:
         est = estaciones.get(st_id)
         if est is None:
@@ -23,10 +23,10 @@ def alerta_clima(st_id, motivo, temp_c=None, ciudad=None):
     db.poner_alerta(st_id, motivo, ciudad, temp_c) #en la BD, para que sobreviva a un reinicio
     engines.enviar_orden(st_id, {"accion": "PARADA_CLIMA", "motivo": motivo})
     log(f"ALERTA de clima en {st_id} ({ciudad}): {motivo}, {temp_c} ºC")
-    auditar("ALERTA_CLIMA", "WM_W", "-", id_ws=st_id, motivo=motivo, ciudad=ciudad, temp_c=temp_c)
+    auditar("ALERTA_CLIMA", "WM_W", ip, id_ws=st_id, motivo=motivo, ciudad=ciudad, temp_c=temp_c)
 
 
-def cancelar_alerta(st_id):
+def cancelar_alerta(st_id, ip="-"):
     with candado:
         est = estaciones.get(st_id)
         if est is None or est.alerta_clima is None: #no tenia alerta: no hay nada que cancelar (la API puede pedirlo dos veces)
@@ -35,19 +35,19 @@ def cancelar_alerta(st_id):
     db.quitar_alerta(st_id)
     engines.enviar_orden(st_id, {"accion": "REANUDAR_CLIMA"})
     log(f"Alerta de clima cancelada en {st_id}")
-    auditar("ALERTA_CANCELADA", "WM_W", "-", id_ws=st_id)
+    auditar("ALERTA_CANCELADA", "WM_W", ip, id_ws=st_id)
 
 
 #########################################################################
 #WM_W avisa (por API_Central) de si puede consultar OpenWeather. Solo se escribe cuando cambia
 #########################################################################
-def cambiar_aviso_clima(texto):
+def cambiar_aviso_clima(texto, ip="-"):
     if texto == estado.aviso_clima:
         return
     estado.aviso_clima = texto
     if texto:
         log(texto)
-        auditar("CLIMA_NO_DISPONIBLE", "WM_W", "-", error=texto)
+        auditar("CLIMA_NO_DISPONIBLE", "WM_W", ip, error=texto)
     else:
         log("Conexión con OpenWeather restablecida: WM_W vuelve a consultar el clima")
-        auditar("CLIMA_DISPONIBLE", "WM_W", "-")
+        auditar("CLIMA_DISPONIBLE", "WM_W", ip)
