@@ -237,7 +237,7 @@ def procesar_fichero(id_operador, fichero):
 # salir -> termina el operario
 def menu(id_operador):
     print(
-        "Ordenes: pedir <estacion> [segundos] [caudal] | litros <estacion> <litros> [caudal] | parar <estacion> | ver | salir"
+        "Ordenes: pedir <estacion> [segundos] [caudal] | parar <estacion> | ver | salir"
     )
 
     while True:
@@ -265,16 +265,6 @@ def menu(id_operador):
                 continue
             pedir_riego(id_operador, partes[1], segundos, caudal)
 
-        elif orden == "litros" and len(partes) >= 3:
-            try:
-                litros = float(partes[2])
-                caudal = float(partes[3]) if len(partes) > 3 else 0
-
-            except ValueError:
-                print("Uso: litros <estacion> <litros> [caudal L/min]")
-                continue
-            pedir_riego(id_operador, partes[1], 0, caudal, litros)
-
         elif orden == "parar" and len(partes) == 2:
             # La parada tambien va a la Central, quer es la que ordena a la estacion
             k.enviar(
@@ -297,7 +287,7 @@ def menu(id_operador):
 
         else:
             print(
-                "Ordenes: pedir <estacion> [segundos] [caudal] | litros <estacion> <litros> [caudal] | parar <estacion> | ver | salir"
+                "Ordenes: pedir <estacion> [segundos] [caudal] | parar <estacion> | ver | salir"
             )
 
 
@@ -319,7 +309,6 @@ def boton_pedir(d):
         d["estacion"],
         int(d.get("segundos", 0) or 0),
         float(d.get("caudal", 0) or 0),
-        float(d.get("litros", 0) or 0),
     ):
         return "Imposible conectar con WM_Central"
 
@@ -385,7 +374,6 @@ if len(sys.argv) in (4, 5):
                         ("estacion", "Estacion", ids_estaciones),
                         ("segundos", "Segundos(0 -> Sin limite)", "30"),
                         ("caudal", "Caudal L/min (Vacio-> El de la estacion)", ""),
-                        ("litros", "Litros(vacio -> sin limite)", ""),
                     ],
                 ),
                 panel_mini.Accion(
