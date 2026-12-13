@@ -207,11 +207,15 @@
     </main>
 
     <script>
+        // esc: convierte & < > " ' en entidades HTML. Todo texto que viene de la API pasa por aqui antes de ponerlo en la pagina, asi nadie puede colar HTML o scripts (XSS)
         const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        // Atajo para document.getElementById
         const $ = (id) => document.getElementById(id);
+        // Muestra 'sí' en verde o 'no' en rojo
         const sino = (v) => (v ? '<span class="si">sí</span>' : '<span class="no">no</span>');
 
 
+        // Clase CSS del color segun el estado: CLIMA (azul), SIN CLAVE (morado), ERROR DE CLAVE (marron); el resto usa su primera palabra (DISPONIBLE, REGANDO, FUGA, FUERA, DESCONECTADA)
         function claseEstado(estado) {
             if (estado.includes("CLIMA")) return "CLIMA";
             if (estado === "SIN CLAVE") return "SINCLAVE";
@@ -219,30 +223,44 @@
             return estado.split(" ")[0];
         }
 
+        // Palabras que mandan un mensaje a la caja de errores
         const ES_ERROR = /imposible|no disponible|error|\bKO\b|caducad|revocad|fuga|averia|avería|denegad|fuera de servicio/i;
+        // Palabras que mandan un mensaje a la caja de WM_W; si no encaja en ninguna, va a 'otros'
         const ES_WMW = /alerta|clima|helada|lluvia|openweather|wm_w/i;
 
+        // Una lista con un <li> por texto (escapado), o el texto de 'vacio' si no hay ninguno
         function lista(textos, vacio) {
             if (!textos.length) return `<div class="vacio">${vacio}</div>`;
             return "<ul>" + textos.map((t) => `<li>${esc(t)}</li>`).join("") + "</ul>";
         }
 
+        // Tabla generica: columnas = [titulo, funcion que saca el valor de cada fila]; filas = datos
         function tabla(columnas, filas, vacio) {
+            // Sin filas se enseña el texto de 'vacio'
             if (!filas.length) return `<div class="vacio">${vacio}</div>`;
+            // Cabecera con el titulo de cada columna
             const cabecera = columnas.map((c) => `<th>${c[0]}</th>`).join("");
+            // Una fila por dato y una celda por columna, llamando a su funcion
             const cuerpo = filas.map((f) => "<tr>" + columnas.map((c) => `<td>${c[1](f)}</td>`).join("") + "</tr>").join("");
             return `<table><thead><tr>${cabecera}</tr></thead><tbody>${cuerpo}</tbody></table>`;
         }
 
+        // Recibe todos los datos ya leidos y los pinta; no pide nada
         function pintar(d) {
+            // Hora local del navegador, arriba a la derecha
             $("hora").textContent = new Date().toLocaleTimeString();
 
+            // Banner rojo de arriba: errores de conexion y de clima
             const avisos = [];
+            // Si alguna ruta de la API ha fallado se dice cual
             if (d.errores.length) avisos.push("Imposible conectar con la API_Central (" + d.errores.join(", ") + ")");
+            // El error de OpenWeather va el primero (unshift)
             if (d.mensajes.clima_error) avisos.unshift("CLIMA: " + d.mensajes.clima_error);
+            // Sin avisos no se ve el banner (clase vacia)
             $("aviso").className = avisos.length ? "rojo" : "";
             $("aviso").textContent = avisos.join("  ·  ");
 
+            // Cada tabla es una lista de columnas [titulo, funcion] y los datos; el texto de la API va con esc()
             $("estaciones").innerHTML = tabla([
                 ["Id", (e) => `<b>${esc(e.id)}</b>`],
                 ["Ubicación", (e) => esc(e.ubicacion + (e.ciudad ? " / " + e.ciudad : ""))],
@@ -251,6 +269,7 @@
                 ["Conectada", (e) => sino(e.activa)],
                 ["Clave", (e) => sino(e.clave)],
                 ["Token", (e) => esc(e.token)],
+                // Si hay alerta (HELADA o LLUVIA) se enseña en rojo; si no, un guion
                 ["Alerta", (e) => (e.alerta ? `<span class="alerta">${esc(e.alerta)}</span>` : "—")],
                 ["Operario", (e) => esc(e.operario || "—")],
                 ["L/min", (e) => e.caudal],
@@ -270,6 +289,7 @@
                 ["Estación", (e) => `<b>${esc(e.id)}</b>`],
                 ["Ubicación", (e) => esc(e.ubicacion + (e.ciudad ? " / " + e.ciudad : ""))],
                 ["Motivo", (e) => `<span class="alerta">${esc(e.alerta)}</span>`],
+                // Solo las estaciones que tienen alerta
             ], d.estaciones.filter((e) => e.alerta), "Ninguna alerta activa");
 
             $("operarios").innerHTML = tabla([
@@ -285,8 +305,11 @@
                 ["Litros", (r) => r.volumen],
             ], d.riegos, "Ningún riego en curso");
 
+            // Reparte los mensajes en tres cajas
             const deError = [], deWmw = [], otros = [];
+            // slice() copia y reverse() pone los mas nuevos primero
             for (const m of d.mensajes.mensajes.slice().reverse()) {
+                // Primero se prueba si es error; si no, si es de WM_W; si no, otros
                 (ES_ERROR.test(m) ? deError : ES_WMW.test(m) ? deWmw : otros).push(m);
             }
             $("m_error").innerHTML = lista(deError, "Sin errores");
@@ -308,12 +331,15 @@
                 ["Quién", (e) => esc(e.actor)],
                 ["Acción", (e) => `<b>${esc(e.accion)}</b>`],
                 ["Detalle", (e) => esc(JSON.stringify(e.detalle))],
+                // Eventos de la auditoria, los mas nuevos primero
             ], d.eventos.slice().reverse(), "Sin eventos");
         }
 
+        // Pide una ruta a nuestro server.js (que la reenvia a la API); si falla, devuelve un valor vacio y apunta la ruta en 'errores'
         async function pedir(ruta, vacio, errores) {
             try {
                 const r = await fetch("/api/v1" + ruta);
+                // Un 4xx/5xx se trata como error
                 if (!r.ok) throw new Error("HTTP " + r.status);
                 return await r.json();
             } catch (e) {
@@ -324,19 +350,25 @@
 
         async function refrescar() {
             const errores = [];
+            // Las 7 peticiones se hacen a la vez (Promise.all): la pagina tarda lo que tarde la mas lenta
             const [estaciones, operarios, riegos, clima, historico, eventos, mensajes] = await Promise.all([
                 pedir("/estaciones", [], errores),
                 pedir("/operarios", [], errores),
                 pedir("/riegos", [], errores),
                 pedir("/clima", [], errores),
+                // ?n=15 = solo los 15 ultimos
                 pedir("/historico?n=15", [], errores),
                 pedir("/eventos?n=15", [], errores),
+                // Sin respuesta de /mensajes se usa un objeto vacio con la forma esperada
                 pedir("/mensajes", { mensajes: [], clima_error: "" }, errores),
             ]);
+            // Con todo leido (o los valores vacios si fallo) se pinta
             pintar({ estaciones, operarios, riegos, clima, historico, eventos, mensajes, errores });
         }
 
+        // Primera lectura al cargar la pagina
         refrescar();
+        // Y despues cada 2 segundos
         setInterval(refrescar, 2000);
 
     </script>
