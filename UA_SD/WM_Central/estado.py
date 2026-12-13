@@ -37,6 +37,7 @@ def cargar_estaciones():
     for fila in db.get_stations(): #recorremos las estaciones guardadas
         est = Station(fila["id"], fila["location"], bool(fila["blocked"]))
         estaciones[fila["id"]] = est #la guardamos en memoria; sale desconectada hasta que conecte su monitor
+        est.alerta_clima = db.alertas().get(fila["id"]) #si habia una alerta de clima sigue puesta
         log(f"Cargada desde la BD: {est.id} en {est.ubicacion} -> {est.estado()} (bloqueada={est.bloqueada})")
     for fila in db.get_active(): #riegos que estaban en marcha cuando se cayo la central
         est = estaciones.get(fila["station"])

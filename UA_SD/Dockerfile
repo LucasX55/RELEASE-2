@@ -11,7 +11,7 @@ FROM python:3.12-slim
 # Carpeta de trabajo dentro del contenedor: todo lo de abajo se copia y se ejecuta aqui
 WORKDIR /app
 
-# Primero solo requirements.txt y las librerias (confluent-kafka): asi docker
+# Primero solo requirements.txt y las librerias (confluent-kafka, cryptography, flask y requests): asi docker
 # guarda este paso y no lo repite cada vez que cambiamos el codigo
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
@@ -21,6 +21,10 @@ COPY common/ common/
 COPY WM_Central/ WM_Central/
 COPY WM_WS/ WM_WS/
 COPY WM_FO/ WM_FO/
+COPY WM_Registry/ WM_Registry/
+COPY WM_API/ WM_API/
+COPY WM_W/ WM_W/
+COPY certs/certs.pem certs/certs.pem
 
 # Carpeta para la BD de la Central (el compose monta aqui el volumen)
 RUN mkdir -p /data
@@ -29,6 +33,7 @@ RUN mkdir -p /data
 ENV PYTHONUNBUFFERED=1
 # Ruta de la BD: la lee WM_Central con la variable WM_DB
 ENV WM_DB=/data/wm_central.db
+ENV WM_AUDITORIA=/data/auditoria.log
 
 # Comando por defecto: arrancar la Central con el puerto de sockets y kafka que
 # le pasen en PUERTO_SOCKETS y KAFKA (si no, 5050 y localhost:9092)
