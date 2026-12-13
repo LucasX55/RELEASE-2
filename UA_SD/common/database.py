@@ -146,7 +146,7 @@ class Database:
         self._ejecutar("DELETE FROM stations WHERE id = ?", (st_id,)) #el historico de riegos se queda
 
     def last_irrigations(self, n=30):
-        return self._consultar("SELECT * FROM irrigations ORDER BY id DESC LIMIT ?", (n,))
+        return self._consultar("SELECT * FROM irrigations ORDER BY id DESC LIMIT ?", (n,)) #los ultimos n, el mas nuevo primero
 
 
     # ---- claves simetricas (una por estacion) ----
@@ -161,6 +161,7 @@ class Database:
     def borrar_clave(self, st_id):
         self._ejecutar("DELETE FROM claves_ws WHERE id = ?", (st_id,))
 
+    # ---- alertas de clima (hay fila = alerta activa) ----
     def poner_alerta(self, st_id, motivo, ciudad, temp_c):
         self._ejecutar("INSERT OR REPLACE INTO alertas_clima(id_ws, motivo, ciudad, temp_c) VALUES(?, ?, ?, ?)",
                        (st_id, motivo, ciudad, temp_c))
@@ -171,12 +172,10 @@ class Database:
     def alertas(self):
         return {f["id_ws"]: f["motivo"] for f in self._consultar("SELECT id_ws, motivo FROM alertas_clima")}
 
+    # ---- ultima lectura del clima (la escribe API_Central cuando WM_W la manda) ----
     def guardar_clima(self, st_id, ciudad, temp_c, condicion, alerta):
-        self._ejecutar("INSERT OR REPLACE INTO clima(id_ws, ciudad, temp_c, condicion, alerta, ts) " "VALUES(?, ?, ?, ?, ?, datetime('now'))",
-                       (st_id, ciudad, temp_c, condicion, int(bool(alerta)))) 
-
+        self._ejecutar("INSERT OR REPLACE INTO clima(id_ws, ciudad, temp_c, condicion, alerta, ts) "
+                       "VALUES(?, ?, ?, ?, ?, datetime('now'))", (st_id, ciudad, temp_c, condicion, int(bool(alerta))))
 
     def lista_clima(self):
         return [dict(f) for f in self._consultar("SELECT * FROM clima ORDER BY length(id_ws), id_ws")]
-        
-
